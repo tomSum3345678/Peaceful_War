@@ -768,8 +768,8 @@ export class BattlefieldScene {
 
         const lvl = b.level || 1;
         const existing = vis.buildings.get(b.slot);
-        if (!existing || existing.uid !== b.uid || existing.level !== lvl) {
-          const wasUpgrade = existing && existing.uid === b.uid && existing.level !== lvl;
+        if (!existing || existing.uid !== b.uid || existing.type !== b.type || existing.level !== lvl) {
+          const wasUpgrade = existing && existing.uid === b.uid && existing.type === b.type && existing.level !== lvl;
           if (existing) vis.root.remove(existing.mesh);
           const coord = BUILDING_SLOT_COORDS[b.slot % BUILDING_SLOT_COORDS.length];
           const mesh = createBuildingModel(b.type, vis.teamColor, vis.facingDir, lvl);

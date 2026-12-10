@@ -28,6 +28,18 @@ import { LANGUAGES, getLang, getLangMeta, setLang, onLangChange, t } from './i18
 import { BattlefieldScene } from './scene/BattlefieldScene.js';
 import { GameEngine } from './game/GameEngine.js';
 import { MultiplayerManager, normalizeRoomCode } from './net/MultiplayerManager.js';
+import {
+  ALLOWED_PLAYER_COUNTS,
+  ALLOWED_CMD_ACTIONS,
+  SYNCED_FX_METHODS,
+  hasOwn,
+  sanitizeGuestCmdPayload,
+  sanitizeIncomingRules,
+  sanitizeIncomingSeats,
+  sanitizeIncomingState,
+  sanitizeFxArgs,
+  serializeStateForGuest as buildSanitizedGuestState,
+} from './net/protocol.js';
 import { soundFX } from './audio.js';
 
 const canvasContainer = document.getElementById('canvas-container');
@@ -82,18 +94,6 @@ function handleScreenEffect(effectName, data = null) {
 
 const scene3D = new BattlefieldScene(canvasContainer, floatingLayer, handleScreenEffect);
 
-const SYNCED_FX_METHODS = new Set([
-  'playAllOutFire',
-  'playStealthStrike',
-  'playNukeStrike',
-  'playAbmIntercept',
-  'playOrbitalIonStrike',
-  'playShieldRecharge',
-  'playAirdropClaim',
-  'playTrapEffect',
-  'playBaseElimination',
-]);
-
 let mp = null;
 let clashTimer = null;
 let lastShownRpsKey = null;
@@ -137,232 +137,10 @@ const sceneProxy = new Proxy(scene3D, {
   },
 });
 
-const ALLOWED_PLAYER_COUNTS = new Set([2, 4, 5, 6, 7, 8]);
-const ALLOWED_HANDS = new Set(['rock', 'scissors', 'paper']);
-const ALLOWED_STATUSES = new Set(['empty', 'alive', 'destroyed']);
-const ALLOWED_TRAPS = new Set(['mirror', 'jammer', 'hidden']);
-const ALLOWED_CMD_ACTIONS = new Set([
-  'rps_pick',
-  'foundation',
-  'build',
-  'upgrade',
-  'upgrade_slot',
-  'sell',
-  'sell_slot',
-  'trap',
-  'energy_sink',
-  'iron_curtain',
-  'thorns',
-  'ban_hand',
-  'truce',
-  'respond_truce',
-  'break_truce',
-  'send_gift',
-  'joint_bounty',
-  'spy',
-  'fire',
-  'stealth',
-  'shield',
-  'nuke',
-  'orbital_ion',
-  'save',
-]);
 let guestSyncQueued = false;
 
-function hasOwn(obj, key) {
-  return Boolean(obj && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key));
-}
-
-function sanitizeGuestCmdPayload(action, raw) {
-  const p = raw && typeof raw === 'object' ? raw : {};
-  switch (action) {
-    case 'rps_pick':
-      return ALLOWED_HANDS.has(p.hand) ? { hand: p.hand } : null;
-    case 'build':
-    case 'upgrade':
-    case 'sell':
-      return hasOwn(BUILDINGS, p.buildingType) ? { buildingType: p.buildingType } : null;
-    case 'upgrade_slot':
-    case 'sell_slot':
-      return Number.isInteger(p.slot) && p.slot >= 0 && p.slot < MAX_BUILDING_SLOTS ? { slot: p.slot } : null;
-    case 'trap':
-      return hasOwn(TRAPS, p.trapId) ? { trapId: p.trapId } : null;
-    case 'energy_sink':
-      return hasOwn(ENERGY_SINKS, p.sinkId) ? { sinkId: p.sinkId } : null;
-    case 'ban_hand':
-      if (!ALLOWED_HANDS.has(p.hand)) return null;
-      return {
-        hand: p.hand,
-        targetId: hasOwn(FACTION_META, p.targetId) ? p.targetId : null,
-      };
-    case 'respond_truce':
-      return Number.isInteger(p.proposalId) ? { proposalId: p.proposalId, accept: Boolean(p.accept) } : null;
-    case 'truce':
-    case 'break_truce':
-    case 'send_gift':
-    case 'joint_bounty':
-    case 'spy':
-    case 'fire':
-    case 'nuke':
-    case 'orbital_ion':
-      return { targetId: hasOwn(FACTION_META, p.targetId) ? p.targetId : null };
-    case 'stealth':
-      return {
-        targetMode: p.targetMode === 'buildings' ? 'buildings' : 'base',
-        targetId: hasOwn(FACTION_META, p.targetId) ? p.targetId : null,
-      };
-    default:
-      return {};
-  }
-}
-
-function sanitizeIncomingRules(rawRules) {
-  if (!rawRules || typeof rawRules !== 'object') return null;
-  return {
-    unlimitedShields: Boolean(rawRules.unlimitedShields),
-    allowMidBattleRepair: Boolean(rawRules.allowMidBattleRepair),
-    handBonus: Boolean(rawRules.handBonus),
-    superWeapons: Boolean(rawRules.superWeapons),
-    battlefieldEvents: Boolean(rawRules.battlefieldEvents),
-  };
-}
-
-function sanitizeIncomingSeats(rawSeats, playerCount) {
-  const validSides = getSideIdsForCount(playerCount);
-  const clean = {};
-  validSides.forEach((id) => {
-    const s = rawSeats && typeof rawSeats === 'object' ? rawSeats[id] : null;
-    const kind = s?.kind === 'host' || s?.kind === 'guest' || s?.kind === 'bot' ? s.kind : 'bot';
-    const doctrine = hasOwn(DOCTRINES, s?.doctrine) ? s.doctrine : 'fortress';
-    clean[id] = { kind, doctrine, ready: Boolean(s?.ready) };
-  });
-  return clean;
-}
-
-function sanitizeIncomingState(rawState) {
-  if (!rawState || typeof rawState !== 'object') return null;
-  const count = ALLOWED_PLAYER_COUNTS.has(rawState.playerCount) ? rawState.playerCount : 2;
-  const sideIds = getSideIdsForCount(count);
-  const clean = {
-    ...rawState,
-    playerCount: count,
-    sideIds,
-    round: Number.isFinite(rawState.round) ? Math.max(1, Math.floor(rawState.round)) : 1,
-    activeSide: sideIds.includes(rawState.activeSide) ? rawState.activeSide : 'player',
-    winner: rawState.winner && sideIds.includes(rawState.winner) ? rawState.winner : null,
-    selectedTarget: sideIds.includes(rawState.selectedTarget) ? rawState.selectedTarget : sideIds[1] || 'ai',
-  };
-
-  sideIds.forEach((id) => {
-    const s = rawState[id];
-    if (!s || typeof s !== 'object') return;
-    const chars = Array.isArray(s.chars)
-      ? s.chars.slice(0, 4).map((st) => (ALLOWED_STATUSES.has(st) ? st : 'empty'))
-      : ['empty', 'empty', 'empty', 'empty'];
-    const flags = Array.isArray(s.flags)
-      ? s.flags.slice(0, MAX_FLAGS).map((st) => (ALLOWED_STATUSES.has(st) ? st : 'empty'))
-      : Array(MAX_FLAGS).fill('empty');
-    const buildings = Array.isArray(s.buildings)
-      ? s.buildings
-          .slice(0, MAX_BUILDING_SLOTS)
-          .filter((b) => b && (hasOwn(BUILDINGS, b.type) || b.type === 'decoyNuke'))
-          .map((b) => ({
-            type: b.type,
-            slot: Number.isInteger(b.slot) && b.slot >= 0 && b.slot < MAX_BUILDING_SLOTS ? b.slot : 0,
-            level: Number.isInteger(b.level) ? Math.max(1, Math.min(3, b.level)) : 1,
-          }))
-      : [];
-    const traps = Array.isArray(s.traps)
-      ? s.traps.slice(0, 8).map((tr) => (ALLOWED_TRAPS.has(tr) ? tr : 'hidden'))
-      : [];
-    clean[id] = {
-      ...s,
-      id,
-      doctrine: hasOwn(DOCTRINES, s.doctrine) ? s.doctrine : 'fortress',
-      chars,
-      flags,
-      buildings,
-      traps,
-      shields: Number.isFinite(s.shields) ? Math.max(0, Math.floor(s.shields)) : 0,
-      energy: Number.isFinite(s.energy) ? Math.max(0, Math.floor(s.energy)) : 0,
-      thorns: Number.isFinite(s.thorns) ? Math.max(0, Math.min(MAX_THORNS, Math.floor(s.thorns))) : 0,
-      nukeCharge: Number.isFinite(s.nukeCharge) ? Math.max(0, Math.floor(s.nukeCharge)) : 0,
-      ionCharge: Number.isFinite(s.ionCharge) ? Math.max(0, Math.floor(s.ionCharge)) : 0,
-      eliminated: Boolean(s.eliminated),
-    };
-  });
-
-  clean.pendingProposals = Array.isArray(rawState.pendingProposals)
-    ? rawState.pendingProposals
-        .filter(
-          (p) =>
-            p &&
-            Number.isInteger(p.id) &&
-            sideIds.includes(p.from) &&
-            sideIds.includes(p.to) &&
-            Number.isFinite(p.turns)
-        )
-        .map((p) => ({
-          id: p.id,
-          from: p.from,
-          to: p.to,
-          type: 'truce',
-          turns: Math.max(1, Math.min(10, Math.floor(p.turns))),
-          round: Number.isFinite(p.round) ? Math.floor(p.round) : clean.round,
-        }))
-    : [];
-
-  return clean;
-}
-
-// Per-Guest Fog-of-War & Secret Masking:
-// Never leaks other players' RPS picks, hidden traps, decoy silos, or un-scouted Ion charges over WebSocket!
 function serializeStateForGuest(state, viewerSide) {
-  const { roundIncoming, localSide, playerHandHistory, ...rest } = state;
-  const clone = JSON.parse(JSON.stringify(rest));
-  clone.roundIncoming = {};
-
-  if (clone.turnStage === 'rps' && clone.pendingHands) {
-    const masked = {};
-    Object.keys(clone.pendingHands).forEach((k) => {
-      masked[k] = k === viewerSide ? clone.pendingHands[k] : clone.pendingHands[k] ? true : null;
-    });
-    clone.pendingHands = masked;
-  }
-
-  // Strip proposals not involving this guest
-  if (Array.isArray(clone.pendingProposals)) {
-    clone.pendingProposals = clone.pendingProposals.filter(
-      (p) => p && (p.from === viewerSide || p.to === viewerSide)
-    );
-  }
-
-  // Mask enemy hidden traps, decoy silos & un-scouted ionCharge according to viewer's Spy Infiltration level
-  (clone.sideIds || []).forEach((id) => {
-    if (id === viewerSide || !clone[id]) return;
-    const intelLv = engine.getIntelLevel(viewerSide, id);
-    if (intelLv < 2) {
-      if (Array.isArray(clone[id].traps)) {
-        clone[id].traps = clone[id].traps.map(() => 'hidden');
-      }
-      if (Array.isArray(clone[id].buildings)) {
-        const hadRealNuke = clone[id].buildings.some((b) => b && b.type === 'nuke');
-        const hadDecoy = clone[id].buildings.some((b) => b && b.type === 'decoyNuke');
-        clone[id].buildings = clone[id].buildings.map((b) =>
-          b && b.type === 'decoyNuke' ? { ...b, type: 'nuke', level: 1 } : b
-        );
-        if (!hadRealNuke && hadDecoy) {
-          const maxNuke = getNukeMaxCharge(clone[id].doctrine);
-          clone[id].nukeCharge = (clone.round % maxNuke) + 1;
-        }
-      }
-    }
-    if (intelLv < 1) {
-      clone[id].ionCharge = 0;
-    }
-  });
-
-  return clone;
+  return buildSanitizedGuestState(state, viewerSide, (v, tId) => engine.getIntelLevel(v, tId));
 }
 
 function sendLobbyStartToGuests() {
@@ -705,9 +483,8 @@ mp = new MultiplayerManager({
     };
     return freeSide;
   },
-  onGuestJoined: (sideId) => {
+  onGuestJoined: () => {
     soundFX.playBuild();
-    mp.sendToSide(sideId, { type: 'lobby_welcome', assignedSide: sideId });
     syncLobbyFromHost();
     renderRoomLobby();
   },
@@ -815,8 +592,9 @@ mp = new MultiplayerManager({
       return;
     }
     if (msg.type === 'fx' && !inMenu && SYNCED_FX_METHODS.has(msg.method)) {
-      if (typeof scene3D[msg.method] === 'function' && Array.isArray(msg.args) && msg.args.length <= 8) {
-        scene3D[msg.method](...msg.args);
+      const safeArgs = sanitizeFxArgs(msg.method, msg.args);
+      if (safeArgs && typeof scene3D[msg.method] === 'function') {
+        scene3D[msg.method](...safeArgs);
       }
     }
   },

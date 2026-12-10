@@ -7,7 +7,7 @@ export const LANGUAGES = [
 
 const STORAGE_KEY = 'peaceful_war_lang';
 
-const DICT = {
+export const DICT = {
   yue: {
     pageTitle: '天下太平 3D',
     gameTitle: '天下太平',
