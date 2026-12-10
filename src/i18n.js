@@ -141,6 +141,9 @@ const DICT = {
     mpConnected: '對家入咗嚟，開波！',
     mpPeerLeft: '對家斷咗線',
     mpConnError: '連唔到線，睇下個房號或者網絡有冇問題',
+    mpErrNotFound: '搵唔到呢間房（請確認房號啱、房主仲開緊大廳冇熄分頁）。',
+    mpErrFull: '間房已經爆滿，或者已經開咗局。',
+    mpErrNat: 'P2P 連線超時：雙邊網路防火牆／手機 4G/5G 對稱型 NAT 阻擋直連，建議雙方改連 Wi-Fi 或開熱點再試。',
     mpCancelRoom: '唔開住',
 
     rpsHint: '✊✌️🖐️ 出拳決定行動',
@@ -588,6 +591,9 @@ const DICT = {
     mpConnected: '對手已加入，對戰開始！',
     mpPeerLeft: '對手已離線',
     mpConnError: '連線失敗，請檢查房間碼或網路後重試',
+    mpErrNotFound: '找不到此房間（請確認房號正確，且房主仍停留在大廳畫面）。',
+    mpErrFull: '房間人數已滿或對戰已經開始。',
+    mpErrNat: 'P2P 連線逾時：雙邊網路防火牆或行動網路 NAT 阻擋直連，建議改連 Wi-Fi 或熱點重試。',
     mpCancelRoom: '取消房間',
 
     rpsHint: '✊✌️🖐️ 出拳決定行動',
@@ -1035,6 +1041,9 @@ const DICT = {
     mpConnected: '对手已加入，对战开始！',
     mpPeerLeft: '对手已离线',
     mpConnError: '连接失败，请检查房间码或网络后重试',
+    mpErrNotFound: '找不到此房间（请确认房号正确，且房主仍停留在大厅界面）。',
+    mpErrFull: '房间人数已满或对战已经开始。',
+    mpErrNat: 'P2P 连接超时：双边网络防火墙或移动网络 NAT 阻挡直连，建议改连 Wi-Fi 或热点重试。',
     mpCancelRoom: '取消房间',
 
     rpsHint: '✊✌️🖐️ 出拳决定行动',
@@ -1482,6 +1491,9 @@ const DICT = {
     mpConnected: 'Opponent connected! Starting match…',
     mpPeerLeft: 'Opponent disconnected',
     mpConnError: 'Connection failed. Check room code or network.',
+    mpErrNotFound: 'Room not found. Double-check the code and make sure Host is still in the lobby.',
+    mpErrFull: 'Room is full or the match has already started.',
+    mpErrNat: 'P2P connection timed out (blocked by firewall / mobile Symmetric NAT). Try Wi-Fi or a hotspot.',
     mpCancelRoom: 'Cancel Room',
 
     rpsHint: '✊✌️🖐️ Pick your hand',

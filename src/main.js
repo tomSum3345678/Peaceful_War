@@ -27,7 +27,7 @@ import {
 import { LANGUAGES, getLang, getLangMeta, setLang, onLangChange, t } from './i18n.js';
 import { BattlefieldScene } from './scene/BattlefieldScene.js';
 import { GameEngine } from './game/GameEngine.js';
-import { MultiplayerManager } from './net/MultiplayerManager.js';
+import { MultiplayerManager, normalizeRoomCode } from './net/MultiplayerManager.js';
 import { soundFX } from './audio.js';
 
 const canvasContainer = document.getElementById('canvas-container');
@@ -551,13 +551,22 @@ mp = new MultiplayerManager({
     alert(t('mpPeerLeft'));
     returnToMainMenu();
   },
-  onError: () => {
+  onError: (err) => {
     lobbyState.open = false;
     document.querySelector('.menu-card').classList.remove('lobby-wide');
     document.getElementById('menu-lobby-view').classList.add('hidden');
     document.getElementById('menu-mp-view').classList.remove('hidden');
     const errEl = document.getElementById('mp-error-text');
-    errEl.textContent = t('mpConnError');
+    const type = err?.type || '';
+    if (type === 'peer-unavailable') {
+      errEl.textContent = t('mpErrNotFound');
+    } else if (type === 'room-full') {
+      errEl.textContent = t('mpErrFull');
+    } else if (type === 'nat-timeout' || type === 'ice-failed') {
+      errEl.textContent = t('mpErrNat');
+    } else {
+      errEl.textContent = t('mpConnError');
+    }
     errEl.classList.remove('hidden');
   },
 });
@@ -2008,14 +2017,19 @@ document.getElementById('btn-mp-create').addEventListener('click', () => {
   mp.createRoom();
 });
 
-// Join Existing Online Game Room Lobby as Guest
-document.getElementById('btn-mp-join').addEventListener('click', () => {
+// Join Existing Online Game Room Lobby as Guest (supports PW-1122, 1122, or full pasted URL + Enter key!)
+function submitJoinRoom() {
   soundFX.playClick();
-  const code = document.getElementById('mp-join-input').value.trim();
+  const raw = document.getElementById('mp-join-input').value.trim();
+  const code = normalizeRoomCode(raw);
   if (!code) return;
   document.getElementById('mp-error-text').classList.add('hidden');
-  openRoomLobby('guest', code.toUpperCase());
+  openRoomLobby('guest', code);
   mp.joinRoom(code);
+}
+document.getElementById('btn-mp-join').addEventListener('click', submitJoinRoom);
+document.getElementById('mp-join-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') submitJoinRoom();
 });
 
 document.getElementById('btn-lobby-copy').addEventListener('click', async () => {
@@ -2089,8 +2103,11 @@ document.getElementById('btn-lobby-action').addEventListener('click', () => {
 // Auto-join into Live Room Lobby if opened with ?room=PW-XXXX invite link
 const urlRoom = new URLSearchParams(window.location.search).get('room');
 if (urlRoom) {
-  openRoomLobby('guest', urlRoom.toUpperCase());
-  mp.joinRoom(urlRoom);
+  const cleanCode = normalizeRoomCode(urlRoom);
+  if (cleanCode) {
+    openRoomLobby('guest', cleanCode);
+    mp.joinRoom(cleanCode);
+  }
 }
 
 // In-Game Actions (routed cleanly through Host-Authoritative dispatchAction in online mode!)
