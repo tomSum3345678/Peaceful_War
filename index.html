@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>天下太平 3D</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;700;900&family=Orbitron:wght@600;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 3D WebGL Canvas -->
+      <div id="canvas-container"></div>
+      <div id="floating-layer"></div>
+
+      <!-- Full-Screen Combat & Nuclear Alert Overlays -->
+      <div class="nuke-alarm-overlay hidden" id="nuke-alarm-overlay">
+        <div class="nuke-alarm-banner" id="nuke-alarm-banner"></div>
+      </div>
+      <div class="nuke-flash-overlay" id="nuke-flash-overlay"></div>
+      <div class="hit-vignette-overlay" id="hit-vignette-overlay"></div>
+
+      <!-- Main Menu & Multiplayer Lobby Overlay -->
+      <div class="menu-overlay" id="menu-overlay">
+        <div class="menu-card">
+          <div class="menu-topbar">
+            <div class="lang-menu-wrap">
+              <button class="tool-btn lang-btn" id="menu-btn-lang" aria-haspopup="true" aria-expanded="false">🗣️ 粵語 ▾</button>
+              <div class="lang-dropdown hidden" id="menu-lang-dropdown"></div>
+            </div>
+            <button class="tool-btn" id="menu-btn-sound">🔊</button>
+          </div>
+
+          <!-- View A: Ultra-Clean Home Main Menu (Title + 4 Mode Cards only!) -->
+          <div id="menu-home-view">
+            <div class="menu-hero">
+              <h1 class="menu-title"><span id="menu-title-text">天下太平</span> <span class="title-3d">3D</span></h1>
+              <p class="menu-subtitle" id="menu-subtitle"></p>
+            </div>
+
+            <div class="menu-modes quad-cards">
+              <button class="mode-card blue" id="btn-start-ai">
+                <div class="mode-title" id="menu-mode-ai-title"></div>
+                <div class="mode-desc" id="menu-mode-ai-desc"></div>
+              </button>
+              <button class="mode-card gold" id="btn-start-ffa4">
+                <div class="mode-title" id="menu-mode-ffa4-title"></div>
+                <div class="mode-desc" id="menu-mode-ffa4-desc"></div>
+              </button>
+              <button class="mode-card green" id="btn-start-survival">
+                <div class="mode-title" id="menu-mode-surv-title"></div>
+                <div class="mode-desc" id="menu-mode-surv-desc"></div>
+              </button>
+              <button class="mode-card purple" id="btn-open-multiplayer">
+                <div class="mode-title" id="menu-mode-multi-title"></div>
+                <div class="mode-desc" id="menu-mode-multi-desc"></div>
+              </button>
+            </div>
+          </div>
+
+          <!-- View B: Context-Aware Mode Setup Screen (shows ONLY relevant options!) -->
+          <div class="hidden" id="menu-setup-view">
+            <div class="mp-header">
+              <button class="tool-btn" id="btn-setup-back"></button>
+              <h2 class="mp-title" id="setup-mode-title"></h2>
+              <button class="tool-btn mp-rules-btn" id="menu-btn-rules"></button>
+            </div>
+
+            <div class="setup-best-wave hidden" id="setup-best-wave"></div>
+
+            <div class="start-mode-bar" id="setup-row-brawl-count">
+              <span class="start-mode-label" id="menu-brawl-count-label"></span>
+              <div class="segmented-control penta">
+                <button class="seg-btn active" data-brawl-count="4">4</button>
+                <button class="seg-btn" data-brawl-count="5">5</button>
+                <button class="seg-btn" data-brawl-count="6">6</button>
+                <button class="seg-btn" data-brawl-count="7">7</button>
+                <button class="seg-btn" data-brawl-count="8">8</button>
+              </div>
+            </div>
+
+            <div class="start-mode-bar" id="setup-row-start-mode">
+              <span class="start-mode-label" id="menu-start-mode-label"></span>
+              <div class="segmented-control">
+                <button class="seg-btn active" data-start-mode="standard" id="btn-mode-standard"></button>
+                <button class="seg-btn" data-start-mode="late" id="btn-mode-late"></button>
+              </div>
+            </div>
+
+            <div class="start-mode-bar" id="setup-row-ai-diff">
+              <span class="start-mode-label" id="menu-ai-diff-label"></span>
+              <div class="segmented-control tri">
+                <button class="seg-btn" data-ai-diff="easy" id="btn-diff-easy"></button>
+                <button class="seg-btn active" data-ai-diff="normal" id="btn-diff-normal"></button>
+                <button class="seg-btn" data-ai-diff="hard" id="btn-diff-hard"></button>
+              </div>
+            </div>
+
+            <div class="doctrine-box" id="setup-row-doctrine">
+              <div class="doctrine-head">
+                <span class="start-mode-label" id="menu-doctrine-label"></span>
+                <span class="doctrine-desc" id="menu-doctrine-desc"></span>
+              </div>
+              <div class="segmented-control quad" id="doctrine-buttons">
+                <button class="seg-btn active" data-doctrine="fortress" id="btn-doc-fortress"></button>
+                <button class="seg-btn" data-doctrine="airforce" id="btn-doc-airforce"></button>
+                <button class="seg-btn" data-doctrine="infantry" id="btn-doc-infantry"></button>
+                <button class="seg-btn" data-doctrine="doomsday" id="btn-doc-doomsday"></button>
+              </div>
+            </div>
+
+            <button class="mega-action-btn compact launch-btn" id="btn-setup-launch"></button>
+          </div>
+
+          <!-- View C: Clean Tabbed Multiplayer Entry (Online P2P | Local Match) -->
+          <div class="hidden" id="menu-mp-view">
+            <div class="mp-header">
+              <button class="tool-btn" id="btn-mp-back"></button>
+              <h2 class="mp-title" id="mp-title"></h2>
+            </div>
+
+            <div class="segmented-control mp-tabs" id="mp-mode-tabs">
+              <button class="seg-btn active" data-mp-tab="online" id="tab-mp-online"></button>
+              <button class="seg-btn" data-mp-tab="local" id="tab-mp-local"></button>
+            </div>
+
+            <!-- Tab 1: Online P2P Entry (Opens Live Game Room Lobby!) -->
+            <div class="mp-tab-pane" id="mp-pane-online">
+              <p class="mp-sec-desc" id="mp-online-desc"></p>
+              <button class="mega-action-btn compact launch-btn" id="btn-mp-create"></button>
+
+              <div class="mp-divider"><span id="mp-or-join-label"></span></div>
+
+              <div class="mp-join-row">
+                <input type="text" class="mp-input" id="mp-join-input" maxlength="12" />
+                <button class="tool-btn accent join-btn" id="btn-mp-join"></button>
+              </div>
+              <div class="mp-error-text hidden" id="mp-error-text"></div>
+            </div>
+
+            <!-- Tab 2: Clean Local Hotseat Setup (Unified 2P / 4-8P!) -->
+            <div class="mp-tab-pane hidden" id="mp-pane-local">
+              <p class="mp-sec-desc" id="mp-local-desc"></p>
+
+              <div class="start-mode-bar compact-bar">
+                <span class="start-mode-label" id="mp-local-count-label"></span>
+                <div class="segmented-control hexa">
+                  <button class="seg-btn active" data-local-count="2">2</button>
+                  <button class="seg-btn" data-local-count="4">4</button>
+                  <button class="seg-btn" data-local-count="5">5</button>
+                  <button class="seg-btn" data-local-count="6">6</button>
+                  <button class="seg-btn" data-local-count="7">7</button>
+                  <button class="seg-btn" data-local-count="8">8</button>
+                </div>
+              </div>
+
+              <div class="start-mode-bar compact-bar">
+                <span class="start-mode-label" id="mp-start-mode-label"></span>
+                <div class="segmented-control">
+                  <button class="seg-btn active" data-start-mode="standard" id="mp-btn-mode-standard"></button>
+                  <button class="seg-btn" data-start-mode="late" id="mp-btn-mode-late"></button>
+                </div>
+              </div>
+
+              <div class="mp-local-footer">
+                <button class="tool-btn" id="btn-mp-local-rules"></button>
+                <button class="mega-action-btn alt compact launch-btn" id="btn-mp-local-launch"></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- View D: Widescreen Live Online 2-8P Pre-Game Room Lobby (Host + Friends + Auto-AI Fill!) -->
+          <div class="hidden" id="menu-lobby-view">
+            <div class="mp-header lobby-header">
+              <button class="tool-btn" id="btn-lobby-leave"></button>
+              <div class="lobby-code-chip">
+                <strong class="room-code-pill" id="lobby-room-code">PW-0000</strong>
+                <button class="tool-btn" id="btn-lobby-copy"></button>
+              </div>
+              <button class="tool-btn mp-rules-btn" id="btn-lobby-rules"></button>
+            </div>
+
+            <div class="lobby-workspace">
+              <!-- Left Column: Room Size + Full 2-8 Player Seat Roster (zero scroll clipping!) -->
+              <div class="lobby-seats-pane">
+                <div class="start-mode-bar compact-bar" id="lobby-size-row">
+                  <span class="start-mode-label" id="lobby-size-label"></span>
+                  <div class="segmented-control hexa">
+                    <button class="seg-btn active" data-lobby-size="2">2</button>
+                    <button class="seg-btn" data-lobby-size="4">4</button>
+                    <button class="seg-btn" data-lobby-size="5">5</button>
+                    <button class="seg-btn" data-lobby-size="6">6</button>
+                    <button class="seg-btn" data-lobby-size="7">7</button>
+                    <button class="seg-btn" data-lobby-size="8">8</button>
+                  </div>
+                </div>
+
+                <!-- Dynamic Live 2-8 Player Seat Grid -->
+                <div class="lobby-slots" id="lobby-slots"></div>
+              </div>
+
+              <!-- Right Column: Commander Setup, Start Mode, Rules & Launch/Ready CTA -->
+              <div class="lobby-controls-pane">
+                <!-- Your Doctrine Picker inside Lobby (live synced!) -->
+                <div class="doctrine-box compact-doc">
+                  <div class="doctrine-head">
+                    <span class="start-mode-label" id="lobby-my-doc-label"></span>
+                    <span class="doctrine-desc" id="lobby-my-doc-desc"></span>
+                  </div>
+                  <div class="segmented-control lobby-doc-grid">
+                    <button class="seg-btn active" data-doctrine="fortress" id="lobby-doc-fortress"></button>
+                    <button class="seg-btn" data-doctrine="airforce" id="lobby-doc-airforce"></button>
+                    <button class="seg-btn" data-doctrine="infantry" id="lobby-doc-infantry"></button>
+                    <button class="seg-btn" data-doctrine="doomsday" id="lobby-doc-doomsday"></button>
+                  </div>
+                </div>
+
+                <!-- Match Start Mode (Host editable, Guest live-synced read-only!) -->
+                <div class="start-mode-bar compact-bar" id="lobby-start-mode-row">
+                  <span class="start-mode-label" id="lobby-start-mode-label"></span>
+                  <div class="segmented-control">
+                    <button class="seg-btn active" data-start-mode="standard" id="lobby-btn-mode-standard"></button>
+                    <button class="seg-btn" data-start-mode="late" id="lobby-btn-mode-late"></button>
+                  </div>
+                </div>
+
+                <div class="mp-rules-strip" id="mp-rules-strip"></div>
+
+                <!-- Bottom Lobby CTA (Host: Launch Battle | Guest: Ready Toggle) -->
+                <div class="lobby-footer">
+                  <div class="lobby-status-hint" id="lobby-status-hint"></div>
+                  <button class="mega-action-btn compact launch-btn" id="btn-lobby-action"></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- In-Game Top Strategic HUD -->
+      <header class="top-hud hidden" id="top-hud">
+        <!-- Left Column: Blue Base (+ Gold Base in 4P Arena) -->
+        <div class="left-hud-stack">
+          <section class="base-panel player-panel" id="panel-player">
+            <div class="panel-head">
+              <span class="badge blue" id="player-side-label"></span>
+              <span class="phase-tag" id="player-phase"></span>
+            </div>
+            <div class="glyph-row" id="player-chars"></div>
+            <div class="stat-row">
+              <span class="stat-pill" id="player-flags">🚩 0/4</span>
+              <span class="stat-pill shield" id="player-shields">🛡️ 0</span>
+              <span class="stat-pill energy" id="player-energy">⚡ 3</span>
+              <span class="stat-pill nuke hidden" id="player-nuke">☢️ 0/5</span>
+              <span class="stat-pill doctrine-pill" id="player-doctrine"></span>
+              <span class="stat-pill curtain hidden" id="player-curtain"></span>
+            </div>
+            <div class="unit-strip" id="player-units"></div>
+          </section>
+
+          <section class="base-panel gold-panel hidden" id="panel-gold">
+            <div class="panel-head">
+              <span class="badge gold" id="gold-side-label"></span>
+              <span class="phase-tag" id="gold-phase"></span>
+            </div>
+            <div class="glyph-row" id="gold-chars"></div>
+            <div class="stat-row">
+              <span class="stat-pill" id="gold-flags">🚩 0/4</span>
+              <span class="stat-pill shield" id="gold-shields">🛡️ 0</span>
+              <span class="stat-pill energy" id="gold-energy">⚡ 3</span>
+              <span class="stat-pill nuke hidden" id="gold-nuke">☢️ 0/5</span>
+              <span class="stat-pill doctrine-pill" id="gold-doctrine"></span>
+              <span class="stat-pill curtain hidden" id="gold-curtain"></span>
+            </div>
+            <div class="unit-strip" id="gold-units"></div>
+          </section>
+        </div>
+
+        <!-- Center Round, Camera & Controls -->
+        <section class="center-hud">
+          <div class="game-title"><span class="title-text" id="game-title-text">天下太平</span> <span class="title-3d">3D</span></div>
+          <div class="center-meta-row">
+            <div class="round-pill" id="round-label"></div>
+            <div class="wave-badge hidden" id="hud-wave-badge"></div>
+            <div class="room-badge hidden" id="hud-room-badge"></div>
+          </div>
+          <div class="toolbar">
+            <button class="tool-btn" id="btn-back-menu"></button>
+            <button class="tool-btn" data-cam="overview" id="btn-cam-overview"></button>
+            <button class="tool-btn" data-cam="player" id="btn-cam-player"></button>
+            <button class="tool-btn" data-cam="ai" id="btn-cam-ai"></button>
+            <button class="tool-btn hidden" data-cam="gold" id="btn-cam-gold"></button>
+            <button class="tool-btn hidden" data-cam="green" id="btn-cam-green"></button>
+            <button class="tool-btn accent" id="btn-lategame"></button>
+            <button class="tool-btn" id="btn-rules"></button>
+            <div class="lang-menu-wrap">
+              <button class="tool-btn lang-btn" id="btn-lang" aria-haspopup="true" aria-expanded="false">🗣️ 粵語 ▾</button>
+              <div class="lang-dropdown hidden" id="lang-dropdown"></div>
+            </div>
+            <button class="tool-btn" id="btn-sound">🔊</button>
+          </div>
+        </section>
+
+        <!-- Right Column: Red Base (+ Green Base in 4P Arena) + Combat Log stacked cleanly -->
+        <div class="right-hud-stack">
+          <section class="base-panel ai-panel" id="panel-ai">
+            <div class="panel-head">
+              <span class="phase-tag" id="ai-phase"></span>
+              <span class="badge red" id="ai-side-label"></span>
+            </div>
+            <div class="glyph-row" id="ai-chars"></div>
+            <div class="stat-row">
+              <span class="stat-pill" id="ai-flags">🚩 0/4</span>
+              <span class="stat-pill shield" id="ai-shields">🛡️ 0</span>
+              <span class="stat-pill energy" id="ai-energy">⚡ 3</span>
+              <span class="stat-pill nuke hidden" id="ai-nuke">☢️ 0/5</span>
+              <span class="stat-pill doctrine-pill" id="ai-doctrine"></span>
+              <span class="stat-pill curtain hidden" id="ai-curtain"></span>
+            </div>
+            <div class="unit-strip" id="ai-units"></div>
+          </section>
+
+          <section class="base-panel green-panel hidden" id="panel-green">
+            <div class="panel-head">
+              <span class="phase-tag" id="green-phase"></span>
+              <span class="badge green" id="green-side-label"></span>
+            </div>
+            <div class="glyph-row" id="green-chars"></div>
+            <div class="stat-row">
+              <span class="stat-pill" id="green-flags">🚩 0/4</span>
+              <span class="stat-pill shield" id="green-shields">🛡️ 0</span>
+              <span class="stat-pill energy" id="green-energy">⚡ 3</span>
+              <span class="stat-pill nuke hidden" id="green-nuke">☢️ 0/5</span>
+              <span class="stat-pill doctrine-pill" id="green-doctrine"></span>
+              <span class="stat-pill curtain hidden" id="green-curtain"></span>
+            </div>
+            <div class="unit-strip" id="green-units"></div>
+          </section>
+
+          <!-- Compact Clickable Rival Roster for 4-8P Ring Brawls -->
+          <section class="brawl-roster hidden" id="brawl-roster">
+            <div class="roster-head" id="roster-title"></div>
+            <div class="roster-list" id="roster-list"></div>
+          </section>
+
+          <aside class="combat-log" id="combat-log">
+            <div class="log-head">
+              <span class="log-title" id="log-title"></span>
+              <button class="log-toggle-btn" id="btn-toggle-log" title="Toggle">−</button>
+            </div>
+            <div class="log-list" id="combat-log-list"></div>
+          </aside>
+        </div>
+      </header>
+
+      <!-- Dynamic Battlefield Event Banner -->
+      <div class="event-banner hidden" id="event-banner">
+        <span class="event-title" id="event-title"></span>
+        <span class="event-desc" id="event-desc"></span>
+      </div>
+
+      <!-- Eye-Catching Floating Incoming Diplomacy Proposal Toast (1-Click Accept/Decline!) -->
+      <div class="diplo-toast hidden" id="diplo-toast">
+        <div class="diplo-toast-msg">
+          <span class="diplo-toast-icon">📨</span>
+          <span id="diplo-toast-text"></span>
+        </div>
+        <div class="diplo-toast-actions">
+          <button class="diplo-accept-btn" id="btn-toast-accept"></button>
+          <button class="diplo-decline-btn" id="btn-toast-decline"></button>
+          <button class="tool-btn diplo-toast-open" id="btn-toast-open"></button>
+        </div>
+      </div>
+
+      <!-- RPS Clash Banner -->
+      <div class="clash-banner hidden" id="clash-banner">
+        <div class="clash-hands" id="clash-hands">
+          <span class="hand-chip blue" id="clash-player-hand">✊</span>
+          <span class="vs-text">VS</span>
+          <span class="hand-chip red" id="clash-ai-hand">✌️</span>
+        </div>
+        <div class="clash-result" id="clash-result-text"></div>
+        <div class="clash-bonus" id="clash-bonus-text"></div>
+      </div>
+
+      <!-- Bottom Command Dock (Single Canonical Home for Intel & Diplomacy!) -->
+      <footer class="command-dock hidden" id="command-dock">
+        <div class="dock-strategic-bar" id="dock-strategic-bar">
+          <button class="dock-strat-btn intel" id="btn-intel"></button>
+          <button class="dock-strat-btn diplo hidden" id="btn-diplomacy">
+            <span id="btn-diplomacy-label"></span>
+            <span class="diplo-badge hidden" id="diplo-badge">0</span>
+          </button>
+        </div>
+
+        <!-- Mode 1: RPS Duel -->
+        <div class="dock-section" id="rps-panel">
+          <div class="dock-hint" id="rps-hint"></div>
+          <div class="rps-buttons" id="rps-buttons">
+            <button class="rps-btn rock" data-hand="rock">
+              <span class="emoji">✊</span>
+              <span class="name" id="hand-rock-name"></span>
+              <span class="sub" id="hand-rock-sub"></span>
+            </button>
+            <button class="rps-btn scissors" data-hand="scissors">
+              <span class="emoji">✌️</span>
+              <span class="name" id="hand-scissors-name"></span>
+              <span class="sub" id="hand-scissors-sub"></span>
+            </button>
+            <button class="rps-btn paper" data-hand="paper">
+              <span class="emoji">🖐️</span>
+              <span class="name" id="hand-paper-name"></span>
+              <span class="sub" id="hand-paper-sub"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Mode 2: Foundation Phase 1/2 -->
+        <div class="dock-section hidden" id="foundation-panel">
+          <div class="dock-hint" id="foundation-hint"></div>
+          <button class="mega-action-btn" id="btn-foundation"></button>
+        </div>
+
+        <!-- Mode 3: Phase 3 Command & Build (Compact Zero-Dead-Space Layout!) -->
+        <div class="dock-section hidden" id="war-panel">
+          <!-- Full-Width Target Bar for 4-8P Ring Brawls (clean single-purpose target selector!) -->
+          <div class="target-selector-row hidden" id="target-selector-row">
+            <span class="target-label" id="target-label"></span>
+            <div class="target-chips" id="target-chips"></div>
+          </div>
+
+          <div class="war-layout">
+            <div class="build-column">
+              <div class="col-head">
+                <div class="dock-tabs">
+                  <button class="dock-tab active" id="tab-btn-build" data-build-tab="build"></button>
+                  <button class="dock-tab" id="tab-btn-tactics" data-build-tab="tactics"></button>
+                </div>
+                <div class="build-head-tools">
+                  <button class="tool-btn upgrade-toggle" id="btn-upgrade-mode"></button>
+                  <button class="tool-btn demolish-toggle" id="btn-demolish-mode"></button>
+                  <span class="energy-badge" id="dock-energy">⚡ 0</span>
+                </div>
+              </div>
+
+              <div id="build-tab-pane">
+                <div class="build-grid" id="build-grid"></div>
+              </div>
+
+              <div class="tactics-pane hidden" id="tactics-tab-pane">
+                <div class="tactics-group">
+                  <div class="tactics-group-label" id="sink-row-label"></div>
+                  <div class="tactics-cards" id="sink-buttons"></div>
+                </div>
+                <div class="tactics-group">
+                  <div class="tactics-group-label" id="trap-row-label"></div>
+                  <div class="tactics-cards quad">
+                    <button class="tactic-card thorns" id="btn-upgrade-thorns">
+                      <div class="tactic-top"><span id="order-thorns-title"></span></div>
+                      <div class="tactic-desc" id="order-thorns-desc"></div>
+                    </button>
+                    <div class="trap-buttons-grid" id="trap-buttons"></div>
+                  </div>
+                </div>
+                <div class="ban-strip" id="ban-strip">
+                  <span class="ban-label" id="ban-row-label"></span>
+                  <div class="ban-buttons" id="ban-buttons">
+                    <button class="ban-btn" data-ban-hand="rock">✊</button>
+                    <button class="ban-btn" data-ban-hand="scissors">✌️</button>
+                    <button class="ban-btn" data-ban-hand="paper">🖐️</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="orders-column">
+              <div class="col-head orders-head">
+                <span id="orders-header"></span>
+                <div class="orders-head-tools">
+                  <div class="stealth-target-row hidden" id="stealth-target-row">
+                    <span id="stealth-target-label"></span>
+                    <button class="mini-toggle active" data-stealth-target="base" id="btn-stealth-base"></button>
+                    <button class="mini-toggle" data-stealth-target="buildings" id="btn-stealth-buildings"></button>
+                  </div>
+                  <button class="curtain-pill-btn hidden" id="btn-order-curtain">
+                    <span id="order-curtain-title"></span>
+                    <span class="curtain-pill-sub" id="order-curtain-desc"></span>
+                  </button>
+                </div>
+              </div>
+              <div class="orders-grid">
+                <button class="order-btn fire" id="btn-order-fire">
+                  <div class="order-title" id="order-fire-title"></div>
+                  <div class="order-desc" id="fire-preview"></div>
+                </button>
+                <button class="order-btn shield" id="btn-order-shield">
+                  <div class="order-title" id="order-shield-title"></div>
+                  <div class="order-desc" id="shield-preview"></div>
+                </button>
+                <button class="order-btn stealth" id="btn-order-stealth">
+                  <div class="order-title" id="order-stealth-title"></div>
+                  <div class="order-desc" id="stealth-preview"></div>
+                </button>
+                <button class="order-btn nuke" id="btn-order-nuke">
+                  <div class="order-title" id="order-nuke-title"></div>
+                  <div class="order-desc" id="nuke-preview"></div>
+                </button>
+                <button class="order-btn ion" id="btn-order-ion">
+                  <div class="order-title" id="order-ion-title"></div>
+                  <div class="order-desc" id="ion-preview"></div>
+                </button>
+                <button class="order-btn eco" id="btn-order-save">
+                  <div class="order-title" id="order-save-title"></div>
+                  <div class="order-desc" id="order-save-desc"></div>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mode 4: Animating / Waiting -->
+        <div class="dock-section hidden" id="waiting-panel">
+          <div class="waiting-text" id="waiting-text"></div>
+        </div>
+
+        <!-- Mode 5: Game Over -->
+        <div class="dock-section hidden" id="gameover-panel">
+          <div class="gameover-title" id="gameover-title"></div>
+          <div class="gameover-actions">
+            <button class="mega-action-btn" id="btn-restart-classic"></button>
+            <button class="mega-action-btn alt" id="btn-restart-lategame"></button>
+            <button class="tool-btn menu-return-btn" id="btn-gameover-menu"></button>
+          </div>
+        </div>
+      </footer>
+
+      <!-- Independent Modal A: Global Intelligence Network (Espionage, Infiltration 0%/50%/100% & Quick Jump to Diplomacy) -->
+      <div class="modal-backdrop hidden" id="intel-modal">
+        <div class="modal-card wide-modal">
+          <div class="modal-head">
+            <div>
+              <h2 id="intel-modal-title"></h2>
+              <div class="modal-sub" id="intel-modal-sub"></div>
+            </div>
+            <div class="modal-head-actions">
+              <button class="tool-btn diplo-jump-btn hidden" id="btn-intel-to-diplo"></button>
+              <button class="close-btn" id="btn-close-intel">✕</button>
+            </div>
+          </div>
+          <div class="diplo-timing-banner hidden" id="intel-timing-banner"></div>
+          <div class="intel-grid" id="intel-grid"></div>
+        </div>
+      </div>
+
+      <!-- Independent Modal B: Single-Nation Diplomacy Screen (Master-Detail + Intel Summary + Quick Spy Dispatch!) -->
+      <div class="modal-backdrop hidden" id="diplomacy-modal">
+        <div class="modal-card wide-modal">
+          <div class="modal-head">
+            <div>
+              <h2 id="diplo-modal-title"></h2>
+              <div class="modal-sub" id="diplo-modal-sub"></div>
+            </div>
+            <div class="modal-head-actions">
+              <button class="tool-btn intel-jump-btn" id="btn-diplo-to-intel"></button>
+              <button class="close-btn" id="btn-close-diplo">✕</button>
+            </div>
+          </div>
+          <div class="diplo-timing-banner hidden" id="diplo-timing-banner"></div>
+          <div class="diplo-proposals-section hidden" id="diplo-proposals-section">
+            <div class="diplo-sec-title" id="diplo-proposals-title"></div>
+            <div class="diplo-proposals-list" id="diplo-proposals-list"></div>
+          </div>
+          <div class="diplo-workspace">
+            <aside class="diplo-sidebar" id="diplo-nation-list"></aside>
+            <section class="diplo-detail-pane" id="diplo-detail-pane"></section>
+          </div>
+        </div>
+      </div>
+
+      <!-- Custom Rules Modal -->
+      <div class="modal-backdrop hidden" id="rules-modal">
+        <div class="modal-card">
+          <div class="modal-head">
+            <h2 id="modal-title"></h2>
+            <button class="close-btn" id="btn-close-rules">✕</button>
+          </div>
+          <div class="rules-locked-notice hidden" id="rules-locked-notice"></div>
+          <div class="rules-list">
+            <label class="rule-item">
+              <div>
+                <div class="rule-name" id="rule-unlimited-name"></div>
+                <div class="rule-desc" id="rule-unlimited-desc"></div>
+              </div>
+              <input type="checkbox" id="rule-unlimited-shields" checked />
+            </label>
+            <label class="rule-item">
+              <div>
+                <div class="rule-name" id="rule-repair-name"></div>
+                <div class="rule-desc" id="rule-repair-desc"></div>
+              </div>
+              <input type="checkbox" id="rule-mid-repair" checked />
+            </label>
+            <label class="rule-item">
+              <div>
+                <div class="rule-name" id="rule-handbonus-name"></div>
+                <div class="rule-desc" id="rule-handbonus-desc"></div>
+              </div>
+              <input type="checkbox" id="rule-hand-bonus" checked />
+            </label>
+            <label class="rule-item">
+              <div>
+                <div class="rule-name" id="rule-super-name"></div>
+                <div class="rule-desc" id="rule-super-desc"></div>
+              </div>
+              <input type="checkbox" id="rule-superweapons" checked />
+            </label>
+            <label class="rule-item">
+              <div>
+                <div class="rule-name" id="rule-events-name"></div>
+                <div class="rule-desc" id="rule-events-desc"></div>
+              </div>
+              <input type="checkbox" id="rule-events" checked />
+            </label>
+          </div>
+          <div class="modal-footer">
+            <button class="mega-action-btn" id="btn-modal-done"></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Survival Roguelike Perk Picker Modal -->
+      <div class="modal-backdrop hidden" id="perk-modal">
+        <div class="modal-card perk-modal-card">
+          <div class="modal-head">
+            <h2 id="perk-modal-title"></h2>
+          </div>
+          <p class="confirm-desc" id="perk-modal-sub"></p>
+          <div class="perk-grid" id="perk-grid"></div>
+        </div>
+      </div>
+
+      <!-- Double-Confirm Dialog (Main Menu / Late Game reset protection) -->
+      <div class="modal-backdrop hidden" id="confirm-modal">
+        <div class="modal-card confirm-card">
+          <div class="modal-head">
+            <h2 id="confirm-title"></h2>
+            <button class="close-btn" id="btn-confirm-close">✕</button>
+          </div>
+          <p class="confirm-desc" id="confirm-desc"></p>
+          <div class="confirm-actions">
+            <button class="tool-btn confirm-cancel-btn" id="btn-confirm-cancel"></button>
+            <button class="mega-action-btn alt compact" id="btn-confirm-ok"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
