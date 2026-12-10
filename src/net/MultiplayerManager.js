@@ -1,302 +1,342 @@
-import Peer from 'peerjs';
+import { createClient } from '@supabase/supabase-js';
 
-const PEER_PREFIX = 'peaceful-war-3d-room-';
-const CONNECT_TIMEOUT_MS = 12000;
+const CHANNEL_PREFIX = 'pw-room-';
+const CONNECT_TIMEOUT_MS = 10000;
+// Unambiguous Crockford-like alphabet (no 0/O/1/I) -> 32^6 = 1,073,741,824 room codes!
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-// Multi-region STUN pool for faster NAT traversal across ISPs (add TURN here for 99.9% 4G/5G Symmetric NAT)
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
-  ],
-};
+let sharedClient = null;
 
-function generateRoomCode() {
-  const num = Math.floor(1000 + Math.random() * 9000);
-  return `PW-${num}`;
+function getSupabaseClient() {
+  if (sharedClient) return sharedClient;
+  const url = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+  const key = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!url || !key) return null;
+  sharedClient = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    realtime: { params: { eventsPerSecond: 20 } },
+  });
+  return sharedClient;
 }
 
-// Accepts "1122", "pw-1122", "PW1122", OR a full pasted invite URL like ".../?room=PW-1122"
+function generateRoomCode() {
+  const bytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 6; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return `PW-${suffix}`;
+}
+
+function generateClientId() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// Accepts "K7M9X2", "pw-k7m9x2", OR a full pasted invite URL like ".../?room=PW-K7M9X2"
 export function normalizeRoomCode(raw) {
   let str = String(raw || '').trim();
   const urlMatch = str.match(/[?&]room=([^&#]+)/i);
   if (urlMatch) str = decodeURIComponent(urlMatch[1]);
-  const digits = str
+  const cleaned = str
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '')
     .replace(/^PW/, '');
-  return digits ? `PW-${digits}` : '';
+  return cleaned.length >= 4 ? `PW-${cleaned}` : '';
 }
 
-function codeToPeerId(code) {
-  return `${PEER_PREFIX}${code.replace(/^PW-/, '').toLowerCase()}`;
-}
-
-// Host-Authoritative Star-Topology P2P Manager (supports 2 to 8 players!)
-// Host holds up to 7 WebRTC DataChannels (1 per guest); each Guest connects only to Host.
+// Zero-IP-Exposure Cloud WebSocket Relay Manager via Supabase Realtime (Broadcast + Presence).
+// All traffic routes through Supabase WSS edge servers — NO WebRTC P2P, NO peer IP exposure,
+// 100% firewall/4G/5G compatible, supports 2 to 8 players with Host-Authoritative Star logic!
 export class MultiplayerManager {
   constructor(callbacks = {}) {
     this.cb = callbacks;
-    this.peer = null;
     this.role = null; // 'host' | 'guest'
     this.roomCode = '';
     this.localSide = 'player';
-    this.hostConn = null;        // Guest -> Host connection
-    this.guestConns = new Map(); // Host: peerId -> { conn, sideId }
+    this.clientId = generateClientId();
+    this.channel = null;
+    this.guestSeats = new Map(); // Host: clientId -> sideId
+    this.hostConnected = false;
     this.connectTimer = null;
+    this.helloTimer = null;
     this.intentionalDisconnect = false;
   }
 
   get connected() {
-    if (this.role === 'host') return this.guestConns.size > 0;
-    return Boolean(this.hostConn && this.hostConn.open);
+    if (this.role === 'host') return this.guestSeats.size > 0;
+    return this.hostConnected;
   }
 
-  clearConnectTimer() {
+  clearTimers() {
     if (this.connectTimer) {
       clearTimeout(this.connectTimer);
       this.connectTimer = null;
     }
+    if (this.helloTimer) {
+      clearInterval(this.helloTimer);
+      this.helloTimer = null;
+    }
   }
 
   createRoom() {
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      if (this.cb.onError) this.cb.onError({ type: 'not-configured' });
+      return;
+    }
+
     this.disconnect();
     this.intentionalDisconnect = false;
     this.role = 'host';
     this.localSide = 'player';
     this.roomCode = generateRoomCode();
-    const peerId = codeToPeerId(this.roomCode);
+    this.clientId = generateClientId();
 
-    const peer = new Peer(peerId, {
-      debug: 0,
-      config: ICE_CONFIG,
+    const ch = supabase.channel(`${CHANNEL_PREFIX}${this.roomCode}`, {
+      config: {
+        broadcast: { self: false, ack: false },
+        presence: { key: this.clientId },
+      },
     });
-    this.peer = peer;
+    this.channel = ch;
 
-    peer.on('open', () => {
-      const url = new URL(window.location.href);
-      url.searchParams.set('room', this.roomCode);
-      if (this.cb.onRoomReady) this.cb.onRoomReady(this.roomCode, url.toString());
-    });
+    // Guest requests a seat in the lobby
+    ch.on('broadcast', { event: 'guest_hello' }, ({ payload }) => {
+      if (this.channel !== ch || this.role !== 'host') return;
+      const guestId = payload?.from;
+      if (!guestId || typeof guestId !== 'string') return;
 
-    // Keep room alive if Host switches apps / mobile screen sleeps briefly
-    peer.on('disconnected', () => {
-      if (!this.intentionalDisconnect && this.peer === peer && !peer.destroyed) {
-        setTimeout(() => {
-          if (!this.intentionalDisconnect && this.peer === peer && !peer.destroyed && peer.disconnected) {
-            try {
-              peer.reconnect();
-            } catch {
-              // ignore reconnect error
-            }
-          }
-        }, 1000);
+      // Re-send welcome if same guest retried hello before receiving first reply
+      if (this.guestSeats.has(guestId)) {
+        const existingSide = this.guestSeats.get(guestId);
+        this.sendRawHostMsg(guestId, { type: 'lobby_welcome', assignedSide: existingSide });
+        if (this.cb.onGuestJoined) this.cb.onGuestJoined(existingSide, guestId);
+        return;
       }
-    });
 
-    peer.on('connection', (conn) => {
-      const assignedSide = this.cb.onGuestRequestSeat ? this.cb.onGuestRequestSeat(conn.peer) : null;
+      const assignedSide = this.cb.onGuestRequestSeat ? this.cb.onGuestRequestSeat(guestId) : null;
       if (!assignedSide) {
-        conn.on('open', () => {
-          conn.send({ type: 'room_full' });
-          setTimeout(() => conn.close(), 150);
-        });
+        this.sendRawHostMsg(guestId, { type: 'room_full' });
         return;
       }
 
-      const entry = { conn, sideId: assignedSide };
-      this.guestConns.set(conn.peer, entry);
-
-      conn.on('open', () => {
-        if (this.cb.onGuestJoined) this.cb.onGuestJoined(assignedSide, conn.peer);
-      });
-
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (this.cb.onHostReceive) this.cb.onHostReceive(entry.sideId, msg, conn.peer);
-      });
-
-      conn.on('close', () => {
-        if (!this.guestConns.has(conn.peer)) return;
-        const leftSide = this.guestConns.get(conn.peer).sideId;
-        this.guestConns.delete(conn.peer);
-        if (this.cb.onGuestLeft) this.cb.onGuestLeft(leftSide, conn.peer);
-      });
-
-      conn.on('error', () => {
-        // handled by close
-      });
+      this.guestSeats.set(guestId, assignedSide);
+      this.sendRawHostMsg(guestId, { type: 'lobby_welcome', assignedSide });
+      if (this.cb.onGuestJoined) this.cb.onGuestJoined(assignedSide, guestId);
     });
 
-    peer.on('error', (err) => {
-      if (err && err.type === 'unavailable-id') {
-        this.createRoom();
-        return;
+    // Guest sends lobby update or in-game command
+    ch.on('broadcast', { event: 'guest_msg' }, ({ payload }) => {
+      if (this.channel !== ch || this.role !== 'host') return;
+      const guestId = payload?.from;
+      const msg = payload?.msg;
+      if (!guestId || !msg || typeof msg !== 'object') return;
+      const sideId = this.guestSeats.get(guestId);
+      if (!sideId) return;
+      if (this.cb.onHostReceive) this.cb.onHostReceive(sideId, msg, guestId);
+    });
+
+    // Presence leave detects disconnected Guests cleanly (triggers AI Bot Takeover mid-match!)
+    ch.on('presence', { event: 'leave' }, ({ key }) => {
+      if (this.channel !== ch || this.role !== 'host') return;
+      if (!key || !this.guestSeats.has(key)) return;
+      const leftSide = this.guestSeats.get(key);
+      this.guestSeats.delete(key);
+      if (this.cb.onGuestLeft) this.cb.onGuestLeft(leftSide, key);
+    });
+
+    ch.subscribe(async (status) => {
+      if (this.channel !== ch) return;
+      if (status === 'SUBSCRIBED') {
+        await ch.track({ role: 'host', joinedAt: Date.now() });
+        const url = new URL(window.location.href);
+        url.searchParams.set('room', this.roomCode);
+        if (this.cb.onRoomReady) this.cb.onRoomReady(this.roomCode, url.toString());
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        this.disconnect();
+        if (this.cb.onError) this.cb.onError({ type: 'channel-error' });
       }
-      if (this.cb.onError) this.cb.onError(err);
     });
   }
 
   joinRoom(rawCode) {
-    const code = normalizeRoomCode(rawCode);
-    if (!code) {
-      if (this.cb.onError) this.cb.onError({ type: 'invalid-code', message: 'Invalid room code' });
+    const supabase = getSupabaseClient();
+    if (!supabase) {
+      if (this.cb.onError) this.cb.onError({ type: 'not-configured' });
       return;
     }
+
+    const code = normalizeRoomCode(rawCode);
+    if (!code) {
+      if (this.cb.onError) this.cb.onError({ type: 'invalid-code' });
+      return;
+    }
+
     this.disconnect();
     this.intentionalDisconnect = false;
     this.role = 'guest';
     this.roomCode = code;
+    this.clientId = generateClientId();
+    this.hostConnected = false;
 
-    const peer = new Peer({
-      debug: 0,
-      config: ICE_CONFIG,
+    const ch = supabase.channel(`${CHANNEL_PREFIX}${this.roomCode}`, {
+      config: {
+        broadcast: { self: false, ack: false },
+        presence: { key: this.clientId },
+      },
     });
-    this.peer = peer;
+    this.channel = ch;
 
-    // Timeout guard so Guest never hangs silently on "Connecting..." when NAT/firewall blocks ICE
+    // Timeout if room does not exist or Host is offline
     this.connectTimer = setTimeout(() => {
-      if (this.peer === peer && (!this.hostConn || !this.hostConn.open)) {
+      if (this.channel === ch && !this.hostConnected) {
         this.disconnect();
-        if (this.cb.onError) {
-          this.cb.onError({ type: 'nat-timeout', message: 'WebRTC ICE connection timed out' });
-        }
+        if (this.cb.onError) this.cb.onError({ type: 'peer-unavailable' });
       }
     }, CONNECT_TIMEOUT_MS);
 
-    peer.on('open', () => {
-      const conn = peer.connect(codeToPeerId(code), { reliable: true });
-      this.hostConn = conn;
+    // Receive targeted or broadcast messages from Host
+    ch.on('broadcast', { event: 'host_msg' }, ({ payload }) => {
+      if (this.channel !== ch || this.role !== 'guest') return;
+      if (!payload || (payload.to !== '*' && payload.to !== this.clientId)) return;
+      const msg = payload.msg;
+      if (!msg || typeof msg !== 'object') return;
 
-      // Detect ICE failure immediately instead of waiting forever
-      if (conn.peerConnection) {
-        conn.peerConnection.addEventListener('iceconnectionstatechange', () => {
-          const st = conn.peerConnection?.iceConnectionState;
-          if (st === 'failed' && !conn.open) {
-            this.clearConnectTimer();
-            this.disconnect();
-            if (this.cb.onError) {
-              this.cb.onError({ type: 'ice-failed', message: 'WebRTC ICE failed (Symmetric NAT / Firewall)' });
-            }
-          }
-        });
+      if (msg.type === 'room_full') {
+        this.disconnect();
+        if (this.cb.onError) this.cb.onError({ type: 'room-full' });
+        return;
       }
 
-      conn.on('open', () => {
-        this.clearConnectTimer();
-        if (this.cb.onConnectedToHost) this.cb.onConnectedToHost();
-      });
+      if (msg.type === 'kicked') {
+        this.disconnect();
+        if (this.cb.onHostDisconnected) this.cb.onHostDisconnected();
+        return;
+      }
 
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'room_full') {
-          this.disconnect();
-          if (this.cb.onError) this.cb.onError({ type: 'room-full', message: 'Room full' });
-          return;
+      if (msg.type === 'lobby_welcome' && msg.assignedSide) {
+        this.localSide = msg.assignedSide;
+        if (!this.hostConnected) {
+          this.hostConnected = true;
+          this.clearTimers();
+          if (this.cb.onConnectedToHost) this.cb.onConnectedToHost();
         }
-        if (msg.type === 'lobby_welcome' && msg.assignedSide) {
-          this.localSide = msg.assignedSide;
-        }
-        if (this.cb.onGuestReceive) this.cb.onGuestReceive(msg);
-      });
+      }
 
-      conn.on('close', () => {
-        this.clearConnectTimer();
-        const wasHost = this.hostConn === conn;
-        this.hostConn = null;
-        if (wasHost && !this.intentionalDisconnect && this.cb.onHostDisconnected) {
-          this.cb.onHostDisconnected();
-        }
-      });
-
-      conn.on('error', (err) => {
-        this.clearConnectTimer();
-        if (this.cb.onError) this.cb.onError(err);
-      });
+      if (this.cb.onGuestReceive) this.cb.onGuestReceive(msg);
     });
 
-    peer.on('error', (err) => {
-      this.clearConnectTimer();
-      this.disconnect();
-      if (this.cb.onError) this.cb.onError(err);
+    // Detect if Host disconnects or closes tab
+    ch.on('presence', { event: 'leave' }, ({ leftPresences }) => {
+      if (this.channel !== ch || this.role !== 'guest' || !this.hostConnected) return;
+      const hostLeft = (leftPresences || []).some((p) => p?.role === 'host');
+      if (hostLeft && !this.intentionalDisconnect) {
+        this.disconnect();
+        if (this.cb.onHostDisconnected) this.cb.onHostDisconnected();
+      }
+    });
+
+    ch.subscribe(async (status) => {
+      if (this.channel !== ch) return;
+      if (status === 'SUBSCRIBED') {
+        await ch.track({ role: 'guest', joinedAt: Date.now() });
+        const sendHello = () => {
+          if (this.channel === ch && !this.hostConnected) {
+            ch.send({
+              type: 'broadcast',
+              event: 'guest_hello',
+              payload: { from: this.clientId },
+            });
+          }
+        };
+        sendHello();
+        // Retry hello every 1.6s until Host welcomes us (handles brief network jitter)
+        this.helloTimer = setInterval(sendHello, 1600);
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        this.disconnect();
+        if (this.cb.onError) this.cb.onError({ type: 'channel-error' });
+      }
+    });
+  }
+
+  sendRawHostMsg(targetClientId, msg) {
+    if (!this.channel || this.role !== 'host') return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'host_msg',
+      payload: { to: targetClientId, msg },
     });
   }
 
   // Host -> send to one specific Guest by sideId
   sendToSide(sideId, msg) {
-    if (this.role !== 'host') return;
-    for (const entry of this.guestConns.values()) {
-      if (entry.sideId === sideId && entry.conn.open) {
-        entry.conn.send(msg);
+    if (this.role !== 'host' || !this.channel) return;
+    for (const [cid, sId] of this.guestSeats.entries()) {
+      if (sId === sideId) {
+        this.sendRawHostMsg(cid, msg);
       }
     }
   }
 
   // Host -> broadcast to ALL connected Guests
   broadcast(msg) {
-    if (this.role !== 'host') return;
-    for (const entry of this.guestConns.values()) {
-      if (entry.conn.open) {
-        entry.conn.send(msg);
-      }
-    }
+    if (this.role !== 'host' || !this.channel) return;
+    this.sendRawHostMsg('*', msg);
   }
 
   // Guest -> send command to Host
   sendToHost(msg) {
-    if (this.role === 'guest' && this.hostConn && this.hostConn.open) {
-      this.hostConn.send(msg);
-    }
+    if (this.role !== 'guest' || !this.channel || !this.hostConnected) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'guest_msg',
+      payload: { from: this.clientId, msg },
+    });
   }
 
-  // Host -> kick/reclaim a seat if room size shrinks in lobby
+  // Host -> reclaim a seat if room size shrinks in lobby
   closeSeat(sideId) {
     if (this.role !== 'host') return;
-    for (const [peerId, entry] of this.guestConns.entries()) {
-      if (entry.sideId === sideId) {
-        try {
-          entry.conn.close();
-        } catch {
-          // ignore
-        }
-        this.guestConns.delete(peerId);
+    for (const [cid, sId] of this.guestSeats.entries()) {
+      if (sId === sideId) {
+        this.sendRawHostMsg(cid, { type: 'kicked' });
+        this.guestSeats.delete(cid);
       }
     }
   }
 
   disconnect() {
     this.intentionalDisconnect = true;
-    this.clearConnectTimer();
+    this.clearTimers();
+    this.guestSeats.clear();
+    this.hostConnected = false;
 
-    for (const entry of this.guestConns.values()) {
+    if (this.channel) {
+      const ch = this.channel;
+      this.channel = null;
+      const supabase = getSupabaseClient();
       try {
-        entry.conn.close();
+        ch.untrack();
       } catch {
         // ignore
       }
-    }
-    this.guestConns.clear();
-
-    if (this.hostConn) {
-      try {
-        this.hostConn.close();
-      } catch {
-        // ignore
+      if (supabase) {
+        try {
+          supabase.removeChannel(ch);
+        } catch {
+          // ignore
+        }
       }
-      this.hostConn = null;
     }
 
-    if (this.peer) {
-      try {
-        this.peer.destroy();
-      } catch {
-        // ignore
-      }
-      this.peer = null;
-    }
     this.role = null;
     this.roomCode = '';
     this.localSide = 'player';

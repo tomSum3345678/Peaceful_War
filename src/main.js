@@ -558,7 +558,9 @@ mp = new MultiplayerManager({
     document.getElementById('menu-mp-view').classList.remove('hidden');
     const errEl = document.getElementById('mp-error-text');
     const type = err?.type || '';
-    if (type === 'peer-unavailable') {
+    if (type === 'not-configured') {
+      errEl.textContent = t('mpErrNotConfigured');
+    } else if (type === 'peer-unavailable') {
       errEl.textContent = t('mpErrNotFound');
     } else if (type === 'room-full') {
       errEl.textContent = t('mpErrFull');
@@ -869,7 +871,7 @@ function formatLogEntry(entry) {
     case 'winAi':
       return t('logs.winAi');
     default:
-      return key;
+      return '';
   }
 }
 
@@ -1359,9 +1361,18 @@ function renderHUD(state, rules) {
   }
 
   const logList = document.getElementById('combat-log-list');
-  logList.innerHTML = state.logs
-    .map((entry) => `<div class="log-entry ${entry.kind}">[R${entry.round}] ${formatLogEntry(entry)}</div>`)
-    .join('');
+  const allowedLogKinds = new Set(['system', 'player', 'ai', 'alert', 'draw']);
+  const frag = document.createDocumentFragment();
+  (state.logs || []).forEach((entry) => {
+    const text = formatLogEntry(entry);
+    if (!text) return;
+    const div = document.createElement('div');
+    const safeKind = allowedLogKinds.has(entry.kind) ? entry.kind : 'system';
+    div.className = `log-entry ${safeKind}`;
+    div.textContent = `[R${Number(entry.round) || 1}] ${text}`;
+    frag.appendChild(div);
+  });
+  logList.replaceChildren(frag);
 
   const banner = document.getElementById('clash-banner');
   if (state.lastRps && state.turnStage !== 'rps' && state.turnStage !== 'gameover') {
