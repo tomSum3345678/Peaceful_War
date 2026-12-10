@@ -2373,6 +2373,16 @@ export class GameEngine {
       const p = this.state.player;
       const pAlive = p.flags.some((f) => f === 'alive') || p.chars.some((c) => c === 'alive');
       if (!pAlive) {
+        p.eliminated = true;
+        p.buildings = [];
+        p.shields = 0;
+        p.ironCurtain = false;
+        p.traps = [];
+        p.thorns = 0;
+        p.energy = 0;
+        p.nukeCharge = 0;
+        p.ionCharge = 0;
+        if (this.scene3D.playBaseElimination) this.scene3D.playBaseElimination('player');
         saveBestWave(this.state.survivalWave);
         this.state.bestWave = Math.max(this.state.bestWave, this.state.survivalWave);
         this.state.winner = 'ai';
@@ -2415,9 +2425,15 @@ export class GameEngine {
       const aliveChars = s.chars.filter((c) => c === 'alive').length;
       if (aliveFlags === 0 && aliveChars === 0) {
         s.eliminated = true;
+        s.buildings = [];
         s.shields = 0;
         s.ironCurtain = false;
         s.traps = [];
+        s.thorns = 0;
+        s.energy = 0;
+        s.nukeCharge = 0;
+        s.ionCharge = 0;
+        if (this.scene3D.playBaseElimination) this.scene3D.playBaseElimination(id);
         if (this.state.playerCount >= 4) {
           this.addLog('sideEliminated', { sideId: id }, 'alert');
         }

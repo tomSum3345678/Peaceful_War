@@ -21,6 +21,9 @@
       <div class="nuke-alarm-overlay hidden" id="nuke-alarm-overlay">
         <div class="nuke-alarm-banner" id="nuke-alarm-banner"></div>
       </div>
+      <div class="elim-banner-overlay hidden" id="elim-banner-overlay">
+        <div class="elim-banner" id="elim-banner"></div>
+      </div>
       <div class="nuke-flash-overlay" id="nuke-flash-overlay"></div>
       <div class="hit-vignette-overlay" id="hit-vignette-overlay"></div>
 
@@ -28,6 +31,7 @@
       <div class="menu-overlay" id="menu-overlay">
         <div class="menu-card">
           <div class="menu-topbar">
+            <button class="tool-btn" id="menu-btn-settings"></button>
             <div class="lang-menu-wrap">
               <button class="tool-btn lang-btn" id="menu-btn-lang" aria-haspopup="true" aria-expanded="false">🗣️ 粵語 ▾</button>
               <div class="lang-dropdown hidden" id="menu-lang-dropdown"></div>
@@ -581,13 +585,33 @@
         </div>
       </div>
 
-      <!-- Custom Rules Modal -->
+      <!-- Custom Rules & Display Settings Modal -->
       <div class="modal-backdrop hidden" id="rules-modal">
-        <div class="modal-card">
+        <div class="modal-card settings-modal-card">
           <div class="modal-head">
             <h2 id="modal-title"></h2>
             <button class="close-btn" id="btn-close-rules">✕</button>
           </div>
+
+          <!-- Local UI Display Settings (Always editable, even during online matches!) -->
+          <div class="ui-settings-box" id="ui-display-settings">
+            <div class="ui-settings-title" id="ui-settings-title"></div>
+            <div class="start-mode-bar compact-bar">
+              <span class="start-mode-label" id="ui-grid-label"></span>
+              <div class="segmented-control">
+                <button class="seg-btn active" data-ui-grid="6x2" id="btn-ui-grid-6x2"></button>
+                <button class="seg-btn" data-ui-grid="4x3" id="btn-ui-grid-4x3"></button>
+              </div>
+            </div>
+            <div class="start-mode-bar compact-bar">
+              <span class="start-mode-label" id="ui-font-label"></span>
+              <div class="segmented-control">
+                <button class="seg-btn active" data-ui-font="standard" id="btn-ui-font-standard"></button>
+                <button class="seg-btn" data-ui-font="large" id="btn-ui-font-large"></button>
+              </div>
+            </div>
+          </div>
+
           <div class="rules-locked-notice hidden" id="rules-locked-notice"></div>
           <div class="rules-list">
             <label class="rule-item">

@@ -1152,3 +1152,73 @@ export function createHazardWarningGroup() {
   g.userData = { beacons, beaconMat };
   return g;
 }
+
+// Ultra-lightweight static wreckage left behind after a faction is eliminated (~9 meshes, 0 per-frame animation cost!).
+// Keeps clear faction-color trim & broken beacon ring so players can immediately recognize WHO died at a glance.
+export function createEliminatedWreckageModel(teamColor) {
+  const g = new THREE.Group();
+
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: 0x111827,
+    metalness: 0.72,
+    roughness: 0.85,
+  });
+  const charMat = new THREE.MeshStandardMaterial({
+    color: 0x090d16,
+    roughness: 0.95,
+    metalness: 0.35,
+  });
+  const factionDimMat = new THREE.MeshStandardMaterial({
+    color: teamColor,
+    emissive: teamColor,
+    emissiveIntensity: 0.72,
+    roughness: 0.55,
+    metalness: 0.4,
+  });
+
+  // 3 broken, tilted charred continent hull slabs (replaces the entire 60-slot platform + wings + buildings)
+  const slabs = [
+    { w: 14, h: 1.3, d: 11, x: -3.6, y: -1.35, z: -2.5, rx: 0.14, ry: 0.18, rz: 0.12 },
+    { w: 12, h: 1.1, d: 10, x: 4.8, y: -1.75, z: 3.4, rx: -0.16, ry: -0.25, rz: -0.14 },
+    { w: 8.5, h: 0.95, d: 7.5, x: 4.2, y: -2.0, z: -5.8, rx: 0.18, ry: 0.4, rz: -0.1 },
+  ];
+  slabs.forEach((s) => {
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(s.w, s.h, s.d), hullMat);
+    slab.position.set(s.x, s.y, s.z);
+    slab.rotation.set(s.rx, s.ry, s.rz);
+    g.add(slab);
+  });
+
+  // Scorched central crater pit
+  const crater = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 5.6, 0.75, 10), charMat);
+  crater.position.set(-0.4, -1.25, 0.2);
+  g.add(crater);
+
+  // Broken glowing faction-colored hull ring so eliminated side's identity stays unmistakable from overview
+  const idRing = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.34, 6, 18, Math.PI * 1.45), factionDimMat);
+  idRing.rotation.set(Math.PI / 2 + 0.08, 0.2, 0.35);
+  idRing.position.set(0, -0.75, 0);
+  g.add(idRing);
+
+  // Cracked low-poly X-cross wreckage marker in faction color
+  const crossGeo = new THREE.BoxGeometry(7.2, 0.28, 0.85);
+  const crossA = new THREE.Mesh(crossGeo, factionDimMat);
+  crossA.position.set(-0.4, -0.68, 0.2);
+  crossA.rotation.set(0.08, Math.PI / 4, 0.05);
+  const crossB = new THREE.Mesh(crossGeo, factionDimMat);
+  crossB.position.set(-0.4, -0.68, 0.2);
+  crossB.rotation.set(-0.06, -Math.PI / 4, -0.05);
+  g.add(crossA, crossB);
+
+  // 2 snapped steel girders jutting from the ruins
+  const girderGeo = new THREE.BoxGeometry(0.5, 4.2, 0.5);
+  const g1 = new THREE.Mesh(girderGeo, hullMat);
+  g1.position.set(-5.2, 0.2, 2.4);
+  g1.rotation.set(0.32, 0.2, -0.45);
+  const g2 = new THREE.Mesh(girderGeo, hullMat);
+  g2.position.set(5.4, -0.1, -1.8);
+  g2.rotation.set(-0.28, 0.5, 0.38);
+  g.add(g1, g2);
+
+  return g;
+}

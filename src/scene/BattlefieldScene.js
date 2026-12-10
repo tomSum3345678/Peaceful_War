@@ -13,7 +13,9 @@ import {
   createAirdropCrateModel,
   createRubbleCraterModel,
   createHazardWarningGroup,
+  createEliminatedWreckageModel,
 } from './models.js';
+import { soundFX } from '../audio.js';
 import { VFXManager } from './vfx.js';
 
 // Procedurally generate 60 neat, spacious 3D building slots across the 38x38 war continent
@@ -460,9 +462,120 @@ export class BattlefieldScene {
       garrisonCount: 0,
       prevShields: 0,
       eliminated: false,
+      eliminationInProgress: false,
+      wreckage: null,
       buildings: new Map(),
       rubble: new Map(),
     };
+  }
+
+  disposeObject3D(obj) {
+    if (!obj) return;
+    obj.traverse((child) => {
+      if (child.geometry && typeof child.geometry.dispose === 'function') {
+        child.geometry.dispose();
+      }
+      if (child.material) {
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        mats.forEach((m) => {
+          if (m && typeof m.dispose === 'function') m.dispose();
+        });
+      }
+    });
+  }
+
+  // Frees ALL buildings, rubble craters, garrison soldiers & full platform of an eliminated faction,
+  // replacing them with a single ultra-lightweight faction-colored wreckage marker (massive GPU/CPU savings!).
+  convertBaseToWreckage(vis) {
+    if (!vis) return;
+    vis.eliminationInProgress = false;
+    vis.eliminated = true;
+
+    vis.platform.visible = false;
+    vis.chars.forEach((c) => {
+      c.visible = false;
+    });
+    vis.flags.forEach((f) => {
+      f.visible = false;
+    });
+    vis.shield.visible = false;
+    vis.trapBeacons.forEach((tb) => {
+      tb.visible = false;
+    });
+    if (vis.hazardGroup) vis.hazardGroup.visible = false;
+
+    for (const entry of vis.buildings.values()) {
+      vis.root.remove(entry.mesh);
+      this.disposeObject3D(entry.mesh);
+    }
+    vis.buildings.clear();
+
+    for (const rubble of vis.rubble.values()) {
+      vis.root.remove(rubble);
+      this.disposeObject3D(rubble);
+    }
+    vis.rubble.clear();
+
+    while (vis.garrisonGroup.children.length > 0) {
+      const soldier = vis.garrisonGroup.children[0];
+      vis.garrisonGroup.remove(soldier);
+      this.disposeObject3D(soldier);
+    }
+    vis.garrisonCount = 0;
+
+    vis.root.position.y = 0;
+    vis.root.rotation.z = 0;
+
+    if (!vis.wreckage) {
+      vis.wreckage = createEliminatedWreckageModel(vis.teamColor);
+      vis.root.add(vis.wreckage);
+    }
+  }
+
+  restoreBaseFromWreckage(vis) {
+    if (!vis) return;
+    vis.eliminationInProgress = false;
+    vis.eliminated = false;
+    if (vis.wreckage) {
+      vis.root.remove(vis.wreckage);
+      this.disposeObject3D(vis.wreckage);
+      vis.wreckage = null;
+    }
+    vis.platform.visible = true;
+    vis.chars.forEach((c) => {
+      c.visible = true;
+    });
+    vis.flags.forEach((f) => {
+      f.visible = true;
+    });
+    vis.root.position.y = 0;
+    vis.root.rotation.z = 0;
+  }
+
+  playBaseElimination(sideId) {
+    const vis = this.bases[sideId];
+    if (!vis || vis.wreckage || vis.eliminationInProgress) return;
+
+    vis.eliminationInProgress = true;
+    vis.eliminated = true;
+    soundFX.playBaseElimination();
+
+    const center = this.getBaseCenterWorld(sideId);
+    if (this.onScreenEffect) {
+      this.onScreenEffect('elim_banner', { sideId, accentHex: vis.accentHex });
+    }
+    this.spawnFloatingLabel(
+      center.clone().add(new THREE.Vector3(0, 12, 0)),
+      t('vfx.baseEliminated'),
+      vis.accentHex
+    );
+
+    this.vfx.spawnBaseElimination(center, vis.teamColor, () => {
+      // Only convert if the match hasn't been reset in the meantime!
+      if (vis.eliminated && vis.eliminationInProgress) {
+        this.convertBaseToWreckage(vis);
+      }
+    });
   }
 
   // Maintain visible animated patrolling 3D little soldiers (auto-scaled for 60fps in 5-8P rings!)
@@ -523,13 +636,31 @@ export class BattlefieldScene {
       const vis = this.bases[sideId];
       if (!sideState || !vis) return;
 
-      // Clear old burning craters & reset tilt on full silent reset
+      // Clear old burning craters & reset wreckage/tilt on full silent reset
       if (silent) {
-        for (const rubble of vis.rubble.values()) vis.root.remove(rubble);
+        for (const rubble of vis.rubble.values()) {
+          vis.root.remove(rubble);
+          this.disposeObject3D(rubble);
+        }
         vis.rubble.clear();
+        if (!sideState.eliminated) {
+          this.restoreBaseFromWreckage(vis);
+        }
         vis.root.rotation.z = 0;
         vis.prevShields = sideState.shields;
         vis.eliminated = Boolean(sideState.eliminated);
+      } else if (!sideState.eliminated && (vis.wreckage || vis.eliminated)) {
+        this.restoreBaseFromWreckage(vis);
+      }
+
+      // If faction is eliminated: keep ultra-lightweight wreckage only (or wait for active cataclysm swap!)
+      if (sideState.eliminated) {
+        vis.prevShields = 0;
+        vis.eliminated = true;
+        if (!vis.wreckage && !vis.eliminationInProgress) {
+          this.convertBaseToWreckage(vis);
+        }
+        return;
       }
 
       // Dramatic Shield Shatter VFX when shields break from >0 to 0!
@@ -543,7 +674,7 @@ export class BattlefieldScene {
         );
       }
       vis.prevShields = sideState.shields;
-      vis.eliminated = Boolean(sideState.eliminated);
+      vis.eliminated = false;
 
       sideState.chars.forEach((st, idx) => {
         const mesh = vis.chars[idx];
@@ -691,6 +822,7 @@ export class BattlefieldScene {
             vis.rubble.set(slot, rubble);
           }
           vis.root.remove(entry.mesh);
+          this.disposeObject3D(entry.mesh);
           vis.buildings.delete(slot);
         }
       }
@@ -1084,12 +1216,15 @@ export class BattlefieldScene {
     Object.values(this.bases).forEach((vis, bIdx) => {
       if (!vis.root.visible) return;
       if (vis.eliminated) {
-        // Eliminated continent slowly sinks and tilts in defeat!
-        vis.root.position.y += (-3.6 - vis.root.position.y) * Math.min(1, dt * 1.8);
-        vis.root.rotation.z += (0.09 - vis.root.rotation.z) * Math.min(1, dt * 1.8);
-      } else {
-        vis.root.position.y = Math.sin(elapsed * 1.0 + bIdx * 1.7) * 0.28;
+        if (vis.eliminationInProgress) {
+          // Dying fortress violently shudders and tilts right before core detonation!
+          vis.root.position.y += (-1.5 - vis.root.position.y) * Math.min(1, dt * 2.6);
+          vis.root.rotation.z += (0.11 - vis.root.rotation.z) * Math.min(1, dt * 2.4);
+        }
+        // Static wreckage skips ALL per-frame flag, shield, soldier, rubble & building animation work!
+        return;
       }
+      vis.root.position.y = Math.sin(elapsed * 1.0 + bIdx * 1.7) * 0.28;
 
       if (vis.hazardGroup && vis.hazardGroup.visible) {
         const pulse = 0.25 + Math.abs(Math.sin(elapsed * 7.5)) * 0.75;

@@ -2,6 +2,9 @@ import { createClient } from '@supabase/supabase-js';
 
 const CHANNEL_PREFIX = 'pw-room-';
 const CONNECT_TIMEOUT_MS = 10000;
+const MAX_GUESTS = 7;
+const GUEST_RATE_WINDOW_MS = 1500;
+const GUEST_RATE_MAX_MSGS = 14;
 // Unambiguous Crockford-like alphabet (no 0/O/1/I) -> 32^6 = 1,073,741,824 room codes!
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -64,6 +67,8 @@ export class MultiplayerManager {
     this.clientId = generateClientId();
     this.channel = null;
     this.guestSeats = new Map(); // Host: clientId -> sideId
+    this.guestRateBuckets = new Map(); // Host: clientId -> timestamp[]
+    this.hostClientId = null; // Guest: Presence-verified Host clientId (anti-spoofing)
     this.hostConnected = false;
     this.connectTimer = null;
     this.helloTimer = null;
@@ -73,6 +78,40 @@ export class MultiplayerManager {
   get connected() {
     if (this.role === 'host') return this.guestSeats.size > 0;
     return this.hostConnected;
+  }
+
+  getConnectedSides() {
+    if (this.role !== 'host') return [];
+    return [...this.guestSeats.values()];
+  }
+
+  isValidClientId(id) {
+    return typeof id === 'string' && id.length >= 4 && id.length <= 64 && /^[a-zA-Z0-9_-]+$/.test(id);
+  }
+
+  allowGuestRate(guestId) {
+    const now = Date.now();
+    const bucket = (this.guestRateBuckets.get(guestId) || []).filter(
+      (ts) => now - ts < GUEST_RATE_WINDOW_MS
+    );
+    if (bucket.length >= GUEST_RATE_MAX_MSGS) {
+      this.guestRateBuckets.set(guestId, bucket);
+      return false;
+    }
+    bucket.push(now);
+    this.guestRateBuckets.set(guestId, bucket);
+    return true;
+  }
+
+  resolvePresenceHostId(ch) {
+    if (!ch || typeof ch.presenceState !== 'function') return null;
+    const state = ch.presenceState() || {};
+    for (const [key, presences] of Object.entries(state)) {
+      if (Array.isArray(presences) && presences.some((p) => p?.role === 'host')) {
+        return key;
+      }
+    }
+    return null;
   }
 
   clearTimers() {
@@ -112,13 +151,19 @@ export class MultiplayerManager {
     ch.on('broadcast', { event: 'guest_hello' }, ({ payload }) => {
       if (this.channel !== ch || this.role !== 'host') return;
       const guestId = payload?.from;
-      if (!guestId || typeof guestId !== 'string') return;
+      if (!this.isValidClientId(guestId) || guestId === this.clientId) return;
+      if (!this.allowGuestRate(guestId)) return;
 
       // Re-send welcome if same guest retried hello before receiving first reply
       if (this.guestSeats.has(guestId)) {
         const existingSide = this.guestSeats.get(guestId);
         this.sendRawHostMsg(guestId, { type: 'lobby_welcome', assignedSide: existingSide });
         if (this.cb.onGuestJoined) this.cb.onGuestJoined(existingSide, guestId);
+        return;
+      }
+
+      if (this.guestSeats.size >= MAX_GUESTS) {
+        this.sendRawHostMsg(guestId, { type: 'room_full' });
         return;
       }
 
@@ -138,9 +183,11 @@ export class MultiplayerManager {
       if (this.channel !== ch || this.role !== 'host') return;
       const guestId = payload?.from;
       const msg = payload?.msg;
-      if (!guestId || !msg || typeof msg !== 'object') return;
+      if (!this.isValidClientId(guestId) || !msg || typeof msg !== 'object') return;
+      if (typeof msg.type !== 'string' || msg.type.length > 32) return;
       const sideId = this.guestSeats.get(guestId);
       if (!sideId) return;
+      if (!this.allowGuestRate(guestId)) return;
       if (this.cb.onHostReceive) this.cb.onHostReceive(sideId, msg, guestId);
     });
 
@@ -150,6 +197,7 @@ export class MultiplayerManager {
       if (!key || !this.guestSeats.has(key)) return;
       const leftSide = this.guestSeats.get(key);
       this.guestSeats.delete(key);
+      this.guestRateBuckets.delete(key);
       if (this.cb.onGuestLeft) this.cb.onGuestLeft(leftSide, key);
     });
 
@@ -203,12 +251,40 @@ export class MultiplayerManager {
       }
     }, CONNECT_TIMEOUT_MS);
 
-    // Receive targeted or broadcast messages from Host
+    // Lock verified Host clientId from Presence sync (prevents another Guest spoofing host_msg!)
+    ch.on('presence', { event: 'sync' }, () => {
+      if (this.channel !== ch || this.role !== 'guest') return;
+      const presenceHost = this.resolvePresenceHostId(ch);
+      if (presenceHost && !this.hostClientId) {
+        this.hostClientId = presenceHost;
+      }
+    });
+
+    // Receive targeted or broadcast messages from Host (strictly verified against hostClientId!)
     ch.on('broadcast', { event: 'host_msg' }, ({ payload }) => {
       if (this.channel !== ch || this.role !== 'guest') return;
       if (!payload || (payload.to !== '*' && payload.to !== this.clientId)) return;
+      const senderId = payload.from;
+      if (!this.isValidClientId(senderId)) return;
+
+      const presenceHost = this.resolvePresenceHostId(ch);
+      if (presenceHost && !this.hostClientId) {
+        this.hostClientId = presenceHost;
+      }
+      if (this.hostClientId) {
+        // Drop any spoofed host_msg not sent by the Presence-verified Host
+        if (senderId !== this.hostClientId) return;
+      } else {
+        // Presence sync hasn't arrived yet: only accept lobby_welcome/room_full temporarily if no host locked
+        if (payload.msg?.type === 'lobby_welcome') {
+          this.hostClientId = senderId;
+        } else if (payload.msg?.type !== 'room_full') {
+          return;
+        }
+      }
+
       const msg = payload.msg;
-      if (!msg || typeof msg !== 'object') return;
+      if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
       if (msg.type === 'room_full') {
         this.disconnect();
@@ -235,9 +311,11 @@ export class MultiplayerManager {
     });
 
     // Detect if Host disconnects or closes tab
-    ch.on('presence', { event: 'leave' }, ({ leftPresences }) => {
+    ch.on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
       if (this.channel !== ch || this.role !== 'guest' || !this.hostConnected) return;
-      const hostLeft = (leftPresences || []).some((p) => p?.role === 'host');
+      const hostLeft =
+        (this.hostClientId && key === this.hostClientId) ||
+        (leftPresences || []).some((p) => p?.role === 'host');
       if (hostLeft && !this.intentionalDisconnect) {
         this.disconnect();
         if (this.cb.onHostDisconnected) this.cb.onHostDisconnected();
@@ -272,7 +350,7 @@ export class MultiplayerManager {
     this.channel.send({
       type: 'broadcast',
       event: 'host_msg',
-      payload: { to: targetClientId, msg },
+      payload: { from: this.clientId, to: targetClientId, msg },
     });
   }
 
@@ -317,6 +395,8 @@ export class MultiplayerManager {
     this.intentionalDisconnect = true;
     this.clearTimers();
     this.guestSeats.clear();
+    this.guestRateBuckets.clear();
+    this.hostClientId = null;
     this.hostConnected = false;
 
     if (this.channel) {

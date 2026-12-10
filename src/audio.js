@@ -322,6 +322,49 @@ class SoundEngine {
     src.connect(filter).connect(gain).connect(ctx.destination);
     src.start(now);
   }
+
+  // Dramatic multi-stage fortress cataclysm sound: chain blasts -> sub-bass meltdown -> power-down whine
+  playBaseElimination() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    // 1. Rapid staggered chain explosions across the dying island
+    this.playExplosion(0.95, 0.04);
+    this.playExplosion(1.1, 0.26);
+    this.playExplosion(1.25, 0.5);
+    this.playExplosion(1.35, 0.72);
+
+    // 2. Massive climax reactor meltdown sub-bass drop + cataclysm roar at t = 0.90s
+    const climax = ctx.currentTime + 0.9;
+    this.playExplosion(1.85, 0.9);
+
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(125, climax);
+    sub.frequency.exponentialRampToValueAtTime(24, climax + 1.45);
+    subGain.gain.setValueAtTime(0.32, climax);
+    subGain.gain.exponentialRampToValueAtTime(0.001, climax + 1.5);
+    sub.connect(subGain).connect(ctx.destination);
+    sub.start(climax);
+    sub.stop(climax + 1.52);
+
+    // 3. Descending metallic fortress power-down groan
+    const whine = ctx.createOscillator();
+    const whineGain = ctx.createGain();
+    whine.type = 'sawtooth';
+    whine.frequency.setValueAtTime(420, climax + 0.08);
+    whine.frequency.exponentialRampToValueAtTime(42, climax + 1.25);
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(950, climax + 0.08);
+    lpf.frequency.exponentialRampToValueAtTime(140, climax + 1.25);
+    whineGain.gain.setValueAtTime(0.11, climax + 0.08);
+    whineGain.gain.exponentialRampToValueAtTime(0.001, climax + 1.3);
+    whine.connect(lpf).connect(whineGain).connect(ctx.destination);
+    whine.start(climax + 0.08);
+    whine.stop(climax + 1.32);
+  }
 }
 
 export const soundFX = new SoundEngine();

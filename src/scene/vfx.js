@@ -1293,6 +1293,182 @@ export class VFXManager {
     });
   }
 
+  // Epic multi-stage fortress annihilation animation (uses shared GEO + pooled PointLight = 60 FPS!).
+  // Calls onSwapToWreckage() right inside the white-hot core detonation flash so intact base swaps cleanly to wreckage.
+  spawnBaseElimination(centerPos, teamColor = 0xfb7185, onSwapToWreckage = null) {
+    const chainOffsets = [
+      { t: 0.04, x: -7.5, z: -5.5, s: 1.55, col: 0xff7b29 },
+      { t: 0.24, x: 8.2, z: 4.8, s: 1.75, col: teamColor },
+      { t: 0.44, x: -4.2, z: 7.4, s: 1.85, col: 0xf97316 },
+      { t: 0.64, x: 5.8, z: -6.8, s: 2.0, col: teamColor },
+      { t: 0.8, x: 0.0, z: 0.0, s: 2.35, col: 0xfef08a },
+    ];
+    let chainIdx = 0;
+    let climaxFired = false;
+    let tElapsed = 0;
+    const climaxTime = 0.92;
+    const totalDur = 2.75;
+
+    const climaxGroup = new THREE.Group();
+    climaxGroup.position.copy(centerPos);
+    climaxGroup.visible = false;
+
+    const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 });
+    const core = new THREE.Mesh(GEO.sphereMid, coreMat);
+    climaxGroup.add(core);
+
+    const plasmaMat = new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 0.88 });
+    const plasma = new THREE.Mesh(GEO.dodeca, plasmaMat);
+    climaxGroup.add(plasma);
+
+    const pillarMat = new THREE.MeshBasicMaterial({
+      color: teamColor,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const pillar = new THREE.Mesh(GEO.beamCyl, pillarMat);
+    pillar.position.y = 48;
+    climaxGroup.add(pillar);
+
+    const ring1Mat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.95 });
+    const ring1 = new THREE.Mesh(GEO.torusThick, ring1Mat);
+    ring1.rotation.x = Math.PI / 2;
+    ring1.position.y = 0.8;
+    climaxGroup.add(ring1);
+
+    const ring2Mat = new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 0.85 });
+    const ring2 = new THREE.Mesh(GEO.torus, ring2Mat);
+    ring2.rotation.x = Math.PI / 2;
+    ring2.position.y = 2.2;
+    climaxGroup.add(ring2);
+
+    // 20 flying charred hull chunks & faction shards (2 shared materials = ultra-cheap!)
+    const steelMat = new THREE.MeshBasicMaterial({ color: 0x334155, transparent: true, opacity: 1 });
+    const emberMat = new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 1 });
+    const debris = [];
+    for (let i = 0; i < 20; i++) {
+      const isEmber = i % 3 === 0;
+      const chunk = new THREE.Mesh(isEmber ? GEO.shard : GEO.debrisBox, isEmber ? emberMat : steelMat);
+      const sc = isEmber ? 0.75 + Math.random() * 0.75 : 1.15 + Math.random() * 1.45;
+      chunk.scale.setScalar(sc);
+      const ang = (i / 20) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const spd = 8.5 + Math.random() * 14.5;
+      chunk.position.set(Math.cos(ang) * 2.5, 1.0 + Math.random() * 2.2, Math.sin(ang) * 2.5);
+      chunk.userData.vel = new THREE.Vector3(Math.cos(ang) * spd, 11 + Math.random() * 14, Math.sin(ang) * spd);
+      chunk.userData.rot = new THREE.Vector3(
+        (Math.random() - 0.5) * 9,
+        (Math.random() - 0.5) * 9,
+        (Math.random() - 0.5) * 9
+      );
+      climaxGroup.add(chunk);
+      debris.push(chunk);
+    }
+
+    // 5 rising aftermath smoke clouds
+    const smokeMat = new THREE.MeshBasicMaterial({ color: 0x1e293b, transparent: true, opacity: 0.78 });
+    const smokes = [];
+    for (let i = 0; i < 5; i++) {
+      const sm = new THREE.Mesh(GEO.dodeca, smokeMat);
+      sm.scale.setScalar(2.4 + Math.random() * 1.4);
+      sm.position.set((Math.random() - 0.5) * 9, 1.5, (Math.random() - 0.5) * 9);
+      sm.userData.vel = new THREE.Vector3(
+        (Math.random() - 0.5) * 2.5,
+        4.2 + Math.random() * 3.8,
+        (Math.random() - 0.5) * 2.5
+      );
+      climaxGroup.add(sm);
+      smokes.push(sm);
+    }
+
+    this.scene.add(climaxGroup);
+
+    this.activeEffects.push({
+      update: (dt) => {
+        tElapsed += dt;
+
+        // Stage 1: Chain-reaction explosions ripping across the fortress
+        while (chainIdx < chainOffsets.length && tElapsed >= chainOffsets[chainIdx].t) {
+          const c = chainOffsets[chainIdx++];
+          const p = centerPos.clone().add(new THREE.Vector3(c.x, 1.2, c.z));
+          this.spawnExplosion(p, c.col, c.s);
+          this.onShake(0.45 + chainIdx * 0.16);
+        }
+
+        // Stage 2: Climax core annihilation + instant swap to lightweight wreckage!
+        if (tElapsed >= climaxTime) {
+          if (!climaxFired) {
+            climaxFired = true;
+            climaxGroup.visible = true;
+            this.onShake(2.15);
+            this.triggerFlashLight(
+              centerPos.clone().add(new THREE.Vector3(0, 7, 0)),
+              teamColor,
+              155,
+              75,
+              1.05
+            );
+            if (this.onScreenEffect) this.onScreenEffect('elim_flash');
+            if (onSwapToWreckage) onSwapToWreckage();
+          }
+
+          const cp = Math.min(1, (tElapsed - climaxTime) / (totalDur - climaxTime));
+          const easeOut = 1 - Math.pow(1 - cp, 3);
+
+          core.scale.setScalar(1.8 + easeOut * 11.5);
+          coreMat.opacity = Math.max(0, 1 - cp * 2.4);
+
+          plasma.scale.setScalar(2.4 + easeOut * 16.5);
+          plasma.rotation.y += dt * 1.6;
+          plasmaMat.opacity = Math.max(0, (1 - cp * 1.35) * 0.85);
+
+          const beamW = Math.max(0.15, (1 - cp) * 5.2);
+          pillar.scale.set(beamW, 98, beamW);
+          pillarMat.opacity = Math.max(0, (1 - cp * 1.25) * 0.85);
+
+          ring1.scale.setScalar(2.2 + easeOut * 28.0);
+          ring1Mat.opacity = Math.max(0, 1 - cp * 1.3);
+
+          ring2.scale.setScalar(1.8 + easeOut * 23.0);
+          ring2Mat.opacity = Math.max(0, (1 - cp * 1.15) * 0.85);
+
+          for (let i = 0; i < debris.length; i++) {
+            const d = debris[i];
+            d.position.addScaledVector(d.userData.vel, dt);
+            d.userData.vel.y -= 18 * dt;
+            d.rotation.x += d.userData.rot.x * dt;
+            d.rotation.y += d.userData.rot.y * dt;
+            d.rotation.z += d.userData.rot.z * dt;
+          }
+          steelMat.opacity = Math.max(0, 1 - Math.max(0, cp - 0.45) * 2.1);
+          emberMat.opacity = Math.max(0, 1 - cp * 1.3);
+
+          for (let i = 0; i < smokes.length; i++) {
+            const sm = smokes[i];
+            sm.position.addScaledVector(sm.userData.vel, dt);
+            sm.scale.multiplyScalar(1 + dt * 0.55);
+          }
+          smokeMat.opacity = Math.max(0, (1 - cp) * 0.72);
+        }
+
+        if (tElapsed >= totalDur) {
+          this.scene.remove(climaxGroup);
+          coreMat.dispose();
+          plasmaMat.dispose();
+          pillarMat.dispose();
+          ring1Mat.dispose();
+          ring2Mat.dispose();
+          steelMat.dispose();
+          emberMat.dispose();
+          smokeMat.dispose();
+          return false;
+        }
+        return true;
+      },
+    });
+  }
+
   update(dt) {
     // Decay pooled flash lights smoothly
     for (let i = 0; i < this.flashPool.length; i++) {

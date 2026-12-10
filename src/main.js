@@ -36,8 +36,9 @@ const floatingLayer = document.getElementById('floating-layer');
 let nukeAlarmTimer = null;
 let nukeFlashTimer = null;
 let hitVignetteTimer = null;
+let elimBannerTimer = null;
 
-function handleScreenEffect(effectName) {
+function handleScreenEffect(effectName, data = null) {
   if (inMenu) return;
   if (effectName === 'nuke_alarm') {
     const el = document.getElementById('nuke-alarm-overlay');
@@ -45,7 +46,7 @@ function handleScreenEffect(effectName) {
     el.classList.remove('hidden');
     clearTimeout(nukeAlarmTimer);
     nukeAlarmTimer = setTimeout(() => el.classList.add('hidden'), 2150);
-  } else if (effectName === 'nuke_flash') {
+  } else if (effectName === 'nuke_flash' || effectName === 'elim_flash') {
     const el = document.getElementById('nuke-flash-overlay');
     if (!el) return;
     el.classList.remove('active');
@@ -53,6 +54,21 @@ function handleScreenEffect(effectName) {
     el.classList.add('active');
     clearTimeout(nukeFlashTimer);
     nukeFlashTimer = setTimeout(() => el.classList.remove('active'), 900);
+  } else if (effectName === 'elim_banner') {
+    const wrap = document.getElementById('elim-banner-overlay');
+    const banner = document.getElementById('elim-banner');
+    if (!wrap || !banner) return;
+    const meta = data?.sideId && FACTION_META[data.sideId] ? FACTION_META[data.sideId] : null;
+    const label = meta ? `${meta.emoji} ${sideName(data.sideId)}` : '';
+    banner.textContent = t('elimBannerText', { side: label });
+    banner.style.borderColor = meta?.accentHex || '#f87171';
+    banner.style.boxShadow = `0 0 46px ${meta?.accentHex || '#ef4444'}99, 0 12px 34px rgba(0, 0, 0, 0.78)`;
+    wrap.classList.remove('hidden');
+    banner.classList.remove('pop');
+    void banner.offsetWidth;
+    banner.classList.add('pop');
+    clearTimeout(elimBannerTimer);
+    elimBannerTimer = setTimeout(() => wrap.classList.add('hidden'), 2650);
   } else if (effectName === 'hit_vignette') {
     const el = document.getElementById('hit-vignette-overlay');
     if (!el) return;
@@ -75,6 +91,7 @@ const SYNCED_FX_METHODS = new Set([
   'playShieldRecharge',
   'playAirdropClaim',
   'playTrapEffect',
+  'playBaseElimination',
 ]);
 
 let mp = null;
@@ -120,33 +137,281 @@ const sceneProxy = new Proxy(scene3D, {
   },
 });
 
-function serializeStateForGuests(state) {
-  const { roundIncoming, localSide, ...rest } = state;
+const ALLOWED_PLAYER_COUNTS = new Set([2, 4, 5, 6, 7, 8]);
+const ALLOWED_HANDS = new Set(['rock', 'scissors', 'paper']);
+const ALLOWED_STATUSES = new Set(['empty', 'alive', 'destroyed']);
+const ALLOWED_TRAPS = new Set(['mirror', 'jammer', 'hidden']);
+const ALLOWED_CMD_ACTIONS = new Set([
+  'rps_pick',
+  'foundation',
+  'build',
+  'upgrade',
+  'upgrade_slot',
+  'sell',
+  'sell_slot',
+  'trap',
+  'energy_sink',
+  'iron_curtain',
+  'thorns',
+  'ban_hand',
+  'truce',
+  'respond_truce',
+  'break_truce',
+  'send_gift',
+  'joint_bounty',
+  'spy',
+  'fire',
+  'stealth',
+  'shield',
+  'nuke',
+  'orbital_ion',
+  'save',
+]);
+let guestSyncQueued = false;
+
+function hasOwn(obj, key) {
+  return Boolean(obj && typeof key === 'string' && Object.prototype.hasOwnProperty.call(obj, key));
+}
+
+function sanitizeGuestCmdPayload(action, raw) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  switch (action) {
+    case 'rps_pick':
+      return ALLOWED_HANDS.has(p.hand) ? { hand: p.hand } : null;
+    case 'build':
+    case 'upgrade':
+    case 'sell':
+      return hasOwn(BUILDINGS, p.buildingType) ? { buildingType: p.buildingType } : null;
+    case 'upgrade_slot':
+    case 'sell_slot':
+      return Number.isInteger(p.slot) && p.slot >= 0 && p.slot < MAX_BUILDING_SLOTS ? { slot: p.slot } : null;
+    case 'trap':
+      return hasOwn(TRAPS, p.trapId) ? { trapId: p.trapId } : null;
+    case 'energy_sink':
+      return hasOwn(ENERGY_SINKS, p.sinkId) ? { sinkId: p.sinkId } : null;
+    case 'ban_hand':
+      if (!ALLOWED_HANDS.has(p.hand)) return null;
+      return {
+        hand: p.hand,
+        targetId: hasOwn(FACTION_META, p.targetId) ? p.targetId : null,
+      };
+    case 'respond_truce':
+      return Number.isInteger(p.proposalId) ? { proposalId: p.proposalId, accept: Boolean(p.accept) } : null;
+    case 'truce':
+    case 'break_truce':
+    case 'send_gift':
+    case 'joint_bounty':
+    case 'spy':
+    case 'fire':
+    case 'nuke':
+    case 'orbital_ion':
+      return { targetId: hasOwn(FACTION_META, p.targetId) ? p.targetId : null };
+    case 'stealth':
+      return {
+        targetMode: p.targetMode === 'buildings' ? 'buildings' : 'base',
+        targetId: hasOwn(FACTION_META, p.targetId) ? p.targetId : null,
+      };
+    default:
+      return {};
+  }
+}
+
+function sanitizeIncomingRules(rawRules) {
+  if (!rawRules || typeof rawRules !== 'object') return null;
+  return {
+    unlimitedShields: Boolean(rawRules.unlimitedShields),
+    allowMidBattleRepair: Boolean(rawRules.allowMidBattleRepair),
+    handBonus: Boolean(rawRules.handBonus),
+    superWeapons: Boolean(rawRules.superWeapons),
+    battlefieldEvents: Boolean(rawRules.battlefieldEvents),
+  };
+}
+
+function sanitizeIncomingSeats(rawSeats, playerCount) {
+  const validSides = getSideIdsForCount(playerCount);
+  const clean = {};
+  validSides.forEach((id) => {
+    const s = rawSeats && typeof rawSeats === 'object' ? rawSeats[id] : null;
+    const kind = s?.kind === 'host' || s?.kind === 'guest' || s?.kind === 'bot' ? s.kind : 'bot';
+    const doctrine = hasOwn(DOCTRINES, s?.doctrine) ? s.doctrine : 'fortress';
+    clean[id] = { kind, doctrine, ready: Boolean(s?.ready) };
+  });
+  return clean;
+}
+
+function sanitizeIncomingState(rawState) {
+  if (!rawState || typeof rawState !== 'object') return null;
+  const count = ALLOWED_PLAYER_COUNTS.has(rawState.playerCount) ? rawState.playerCount : 2;
+  const sideIds = getSideIdsForCount(count);
+  const clean = {
+    ...rawState,
+    playerCount: count,
+    sideIds,
+    round: Number.isFinite(rawState.round) ? Math.max(1, Math.floor(rawState.round)) : 1,
+    activeSide: sideIds.includes(rawState.activeSide) ? rawState.activeSide : 'player',
+    winner: rawState.winner && sideIds.includes(rawState.winner) ? rawState.winner : null,
+    selectedTarget: sideIds.includes(rawState.selectedTarget) ? rawState.selectedTarget : sideIds[1] || 'ai',
+  };
+
+  sideIds.forEach((id) => {
+    const s = rawState[id];
+    if (!s || typeof s !== 'object') return;
+    const chars = Array.isArray(s.chars)
+      ? s.chars.slice(0, 4).map((st) => (ALLOWED_STATUSES.has(st) ? st : 'empty'))
+      : ['empty', 'empty', 'empty', 'empty'];
+    const flags = Array.isArray(s.flags)
+      ? s.flags.slice(0, MAX_FLAGS).map((st) => (ALLOWED_STATUSES.has(st) ? st : 'empty'))
+      : Array(MAX_FLAGS).fill('empty');
+    const buildings = Array.isArray(s.buildings)
+      ? s.buildings
+          .slice(0, MAX_BUILDING_SLOTS)
+          .filter((b) => b && (hasOwn(BUILDINGS, b.type) || b.type === 'decoyNuke'))
+          .map((b) => ({
+            type: b.type,
+            slot: Number.isInteger(b.slot) && b.slot >= 0 && b.slot < MAX_BUILDING_SLOTS ? b.slot : 0,
+            level: Number.isInteger(b.level) ? Math.max(1, Math.min(3, b.level)) : 1,
+          }))
+      : [];
+    const traps = Array.isArray(s.traps)
+      ? s.traps.slice(0, 8).map((tr) => (ALLOWED_TRAPS.has(tr) ? tr : 'hidden'))
+      : [];
+    clean[id] = {
+      ...s,
+      id,
+      doctrine: hasOwn(DOCTRINES, s.doctrine) ? s.doctrine : 'fortress',
+      chars,
+      flags,
+      buildings,
+      traps,
+      shields: Number.isFinite(s.shields) ? Math.max(0, Math.floor(s.shields)) : 0,
+      energy: Number.isFinite(s.energy) ? Math.max(0, Math.floor(s.energy)) : 0,
+      thorns: Number.isFinite(s.thorns) ? Math.max(0, Math.min(MAX_THORNS, Math.floor(s.thorns))) : 0,
+      nukeCharge: Number.isFinite(s.nukeCharge) ? Math.max(0, Math.floor(s.nukeCharge)) : 0,
+      ionCharge: Number.isFinite(s.ionCharge) ? Math.max(0, Math.floor(s.ionCharge)) : 0,
+      eliminated: Boolean(s.eliminated),
+    };
+  });
+
+  clean.pendingProposals = Array.isArray(rawState.pendingProposals)
+    ? rawState.pendingProposals
+        .filter(
+          (p) =>
+            p &&
+            Number.isInteger(p.id) &&
+            sideIds.includes(p.from) &&
+            sideIds.includes(p.to) &&
+            Number.isFinite(p.turns)
+        )
+        .map((p) => ({
+          id: p.id,
+          from: p.from,
+          to: p.to,
+          type: 'truce',
+          turns: Math.max(1, Math.min(10, Math.floor(p.turns))),
+          round: Number.isFinite(p.round) ? Math.floor(p.round) : clean.round,
+        }))
+    : [];
+
+  return clean;
+}
+
+// Per-Guest Fog-of-War & Secret Masking:
+// Never leaks other players' RPS picks, hidden traps, decoy silos, or un-scouted Ion charges over WebSocket!
+function serializeStateForGuest(state, viewerSide) {
+  const { roundIncoming, localSide, playerHandHistory, ...rest } = state;
   const clone = JSON.parse(JSON.stringify(rest));
   clone.roundIncoming = {};
+
   if (clone.turnStage === 'rps' && clone.pendingHands) {
     const masked = {};
     Object.keys(clone.pendingHands).forEach((k) => {
-      masked[k] = clone.pendingHands[k] ? true : null;
+      masked[k] = k === viewerSide ? clone.pendingHands[k] : clone.pendingHands[k] ? true : null;
     });
     clone.pendingHands = masked;
   }
+
+  // Strip proposals not involving this guest
+  if (Array.isArray(clone.pendingProposals)) {
+    clone.pendingProposals = clone.pendingProposals.filter(
+      (p) => p && (p.from === viewerSide || p.to === viewerSide)
+    );
+  }
+
+  // Mask enemy hidden traps, decoy silos & un-scouted ionCharge according to viewer's Spy Infiltration level
+  (clone.sideIds || []).forEach((id) => {
+    if (id === viewerSide || !clone[id]) return;
+    const intelLv = engine.getIntelLevel(viewerSide, id);
+    if (intelLv < 2) {
+      if (Array.isArray(clone[id].traps)) {
+        clone[id].traps = clone[id].traps.map(() => 'hidden');
+      }
+      if (Array.isArray(clone[id].buildings)) {
+        const hadRealNuke = clone[id].buildings.some((b) => b && b.type === 'nuke');
+        const hadDecoy = clone[id].buildings.some((b) => b && b.type === 'decoyNuke');
+        clone[id].buildings = clone[id].buildings.map((b) =>
+          b && b.type === 'decoyNuke' ? { ...b, type: 'nuke', level: 1 } : b
+        );
+        if (!hadRealNuke && hadDecoy) {
+          const maxNuke = getNukeMaxCharge(clone[id].doctrine);
+          clone[id].nukeCharge = (clone.round % maxNuke) + 1;
+        }
+      }
+    }
+    if (intelLv < 1) {
+      clone[id].ionCharge = 0;
+    }
+  });
+
   return clone;
 }
 
+function sendLobbyStartToGuests() {
+  if (!mp || mp.role !== 'host') return;
+  const rules = sanitizeIncomingRules(engine.rules) || engine.rules;
+  mp.getConnectedSides().forEach((sideId) => {
+    mp.sendToSide(sideId, {
+      type: 'lobby_start',
+      playerCount: engine.state.playerCount,
+      rules,
+      initialState: serializeStateForGuest(engine.state, sideId),
+    });
+  });
+}
+
+function scheduleGuestStateSync() {
+  if (guestSyncQueued) return;
+  guestSyncQueued = true;
+  queueMicrotask(() => {
+    guestSyncQueued = false;
+    if (inMenu || engine.state.mode !== 'online' || mp?.role !== 'host') return;
+    const state = engine.state;
+    const rules = engine.rules;
+    mp.getConnectedSides().forEach((sideId) => {
+      mp.sendToSide(sideId, {
+        type: 'state_sync',
+        state: serializeStateForGuest(state, sideId),
+        rules,
+      });
+    });
+  });
+}
+
 function applyHostStateSync(incomingState, incomingRules, snapCamera = false) {
+  const sanitized = sanitizeIncomingState(incomingState);
+  if (!sanitized) return;
   const mySide = mp.localSide || 'player';
   const prevCount = engine.state?.playerCount || 2;
   const prevStealth = engine.state?.stealthMode || 'base';
   const prevTarget = engine.state?.selectedTarget || null;
 
-  if (incomingRules) {
-    engine.rules = { ...incomingRules };
+  const cleanRules = sanitizeIncomingRules(incomingRules);
+  if (cleanRules) {
+    engine.rules = cleanRules;
     syncRuleCheckboxes();
   }
 
   const nextState = {
-    ...incomingState,
+    ...sanitized,
     localSide: mySide,
     roundIncoming: {},
     stealthMode: prevStealth,
@@ -185,11 +450,7 @@ const engine = new GameEngine(sceneProxy, null);
 engine.onStateChange = (state, rules) => {
   if (!inMenu) {
     if (state.mode === 'online' && mp?.role === 'host') {
-      mp.broadcast({
-        type: 'state_sync',
-        state: serializeStateForGuests(state),
-        rules,
-      });
+      scheduleGuestStateSync();
     }
     renderHUD(state, rules);
   }
@@ -470,7 +731,9 @@ mp = new MultiplayerManager({
   onHostReceive: (senderSide, msg) => {
     if (msg.type === 'lobby_guest' && lobbyState.open && lobbyState.role === 'host') {
       if (lobbyState.seats[senderSide]) {
-        lobbyState.seats[senderSide].doctrine = msg.doctrine || lobbyState.seats[senderSide].doctrine;
+        if (hasOwn(DOCTRINES, msg.doctrine)) {
+          lobbyState.seats[senderSide].doctrine = msg.doctrine;
+        }
         lobbyState.seats[senderSide].ready = Boolean(msg.ready);
       }
       syncLobbyFromHost();
@@ -478,21 +741,25 @@ mp = new MultiplayerManager({
       return;
     }
     if (msg.type === 'cmd' && !inMenu && engine.state.mode === 'online') {
+      if (!ALLOWED_CMD_ACTIONS.has(msg.action)) return;
+      const cleanPayload = sanitizeGuestCmdPayload(msg.action, msg.payload);
+      if (!cleanPayload) return;
+
       if (msg.action === 'rps_pick') {
         if (engine.state.turnStage === 'rps' && !engine.state[senderSide]?.eliminated) {
-          executeEngineCommand(senderSide, 'rps_pick', msg.payload || {});
+          executeEngineCommand(senderSide, 'rps_pick', cleanPayload);
         }
         return;
       }
       if (msg.action === 'respond_truce') {
         if (!engine.state[senderSide]?.eliminated && !engine.state.winner) {
-          executeEngineCommand(senderSide, 'respond_truce', msg.payload || {});
+          executeEngineCommand(senderSide, 'respond_truce', cleanPayload);
         }
         return;
       }
       // All proactive actions (including spy & diplomacy) strictly require sender's own Command turn!
       if (engine.state.turnStage === 'command' && engine.state.activeSide === senderSide) {
-        executeEngineCommand(senderSide, msg.action, msg.payload || {});
+        executeEngineCommand(senderSide, msg.action, cleanPayload);
       }
     }
   },
@@ -503,6 +770,7 @@ mp = new MultiplayerManager({
   },
   onGuestReceive: (msg) => {
     if (msg.type === 'lobby_welcome') {
+      if (!hasOwn(FACTION_META, msg.assignedSide)) return;
       lobbyState.mySide = msg.assignedSide;
       lobbyState.seats[msg.assignedSide] = {
         kind: 'guest',
@@ -514,15 +782,20 @@ mp = new MultiplayerManager({
       return;
     }
     if (msg.type === 'lobby_sync' && lobbyState.open && lobbyState.role === 'guest') {
-      lobbyState.playerCount = msg.playerCount || 2;
-      lobbyState.seats = msg.seats || {};
-      engine.rules = { ...msg.rules };
-      syncRuleCheckboxes();
-      preferredStartMode = msg.lateGame ? 'late' : 'standard';
+      const safeCount = ALLOWED_PLAYER_COUNTS.has(msg.playerCount) ? msg.playerCount : 2;
+      lobbyState.playerCount = safeCount;
+      lobbyState.seats = sanitizeIncomingSeats(msg.seats, safeCount);
+      const cleanRules = sanitizeIncomingRules(msg.rules);
+      if (cleanRules) {
+        engine.rules = cleanRules;
+        syncRuleCheckboxes();
+      }
+      preferredStartMode = Boolean(msg.lateGame) ? 'late' : 'standard';
       renderRoomLobby();
       return;
     }
     if (msg.type === 'lobby_start') {
+      if (!msg.initialState || typeof msg.initialState !== 'object') return;
       lobbyState.open = false;
       document.querySelector('.menu-card').classList.remove('lobby-wide');
       inMenu = false;
@@ -542,14 +815,14 @@ mp = new MultiplayerManager({
       return;
     }
     if (msg.type === 'fx' && !inMenu && SYNCED_FX_METHODS.has(msg.method)) {
-      if (typeof scene3D[msg.method] === 'function') {
-        scene3D[msg.method](...(msg.args || []));
+      if (typeof scene3D[msg.method] === 'function' && Array.isArray(msg.args) && msg.args.length <= 8) {
+        scene3D[msg.method](...msg.args);
       }
     }
   },
   onHostDisconnected: () => {
-    alert(t('mpPeerLeft'));
     returnToMainMenu();
+    openNoticeDialog('mpDisconnectedTitle', 'mpPeerLeft');
   },
   onError: (err) => {
     lobbyState.open = false;
@@ -620,6 +893,7 @@ function returnToMainMenu() {
   document.getElementById('clash-banner').classList.add('hidden');
   document.getElementById('event-banner').classList.add('hidden');
   document.getElementById('nuke-alarm-overlay').classList.add('hidden');
+  document.getElementById('elim-banner-overlay').classList.add('hidden');
   document.getElementById('perk-modal').classList.add('hidden');
   document.getElementById('intel-modal').classList.add('hidden');
   document.getElementById('diplomacy-modal').classList.add('hidden');
@@ -1041,6 +1315,14 @@ function renderStaticText() {
   document.getElementById('btn-gameover-menu').textContent = t('menuBtn');
 
   document.getElementById('modal-title').textContent = t('modalTitle');
+  document.getElementById('menu-btn-settings').textContent = t('uiSettingsBtn');
+  document.getElementById('ui-settings-title').textContent = t('uiSettingsTitle');
+  document.getElementById('ui-grid-label').textContent = t('uiGridLabel');
+  document.getElementById('btn-ui-grid-6x2').textContent = t('uiGrid6x2');
+  document.getElementById('btn-ui-grid-4x3').textContent = t('uiGrid4x3');
+  document.getElementById('ui-font-label').textContent = t('uiFontLabel');
+  document.getElementById('btn-ui-font-standard').textContent = t('uiFontStandard');
+  document.getElementById('btn-ui-font-large').textContent = t('uiFontLarge');
   document.getElementById('rules-locked-notice').textContent = t('modalLockedNotice');
   document.getElementById('rule-unlimited-name').textContent = t('ruleUnlimitedName');
   document.getElementById('rule-unlimited-desc').textContent = t('ruleUnlimitedDesc');
@@ -1607,23 +1889,26 @@ function renderWarPanel(state, rules, sideId) {
       ? `<button class="upgrade-chip ${nextLv >= 3 ? 'lv3' : ''}" data-upgrade="${type}" ${canUp ? '' : 'disabled'} title="${t(
           'upgradeBtnTitle',
           { lv: nextLv, cost: upCost }
-        )}">⬆️Lv.${nextLv} ${upCost}⚡</button>`
+        )}">⬆L${nextLv} ${upCost}⚡</button>`
       : '';
     const sellBtn =
       owned > 0
         ? `<button class="sell-chip" data-sell="${type}" title="${t('sellBtnTitle', { refund })}">🔨+${refund}⚡</button>`
         : '';
+    const actionBar =
+      upChip || sellBtn
+        ? `<div class="build-card-actions">${upChip}${sellBtn}</div>`
+        : '';
     return `
       <div class="build-card-wrap">
         <button class="build-card" data-build="${type}" ${check.ok ? '' : 'disabled'} title="${check.ok ? `${fullDesc} (${owned}/${def.maxPerBase})` : reasonText}">
           <div class="build-top">
-            <span>${def.icon} ${shortName}<span class="build-count">${owned > 0 ? `×${owned}` : ''}</span></span>
+            <span class="build-name">${def.icon}${shortName}<span class="build-count">${owned > 0 ? `×${owned}` : ''}</span></span>
             <span class="build-cost">${cost}⚡</span>
           </div>
           <div class="build-desc">${reasonText}</div>
         </button>
-        ${upChip}
-        ${sellBtn}
+        ${actionBar}
       </div>
     `;
   }).join('');
@@ -2097,12 +2382,7 @@ document.getElementById('btn-lobby-action').addEventListener('click', () => {
       aiDoctrine: sideDoctrines.ai,
     });
 
-    mp.broadcast({
-      type: 'lobby_start',
-      playerCount: lobbyState.playerCount,
-      rules: engine.rules,
-      initialState: serializeStateForGuests(engine.state),
-    });
+    sendLobbyStartToGuests();
   } else {
     if (!lobbyState.connectedToHost || !lobbyState.mySide || !lobbyState.seats[lobbyState.mySide]) return;
     lobbyState.seats[lobbyState.mySide].ready = !lobbyState.seats[lobbyState.mySide].ready;
@@ -2792,8 +3072,21 @@ function openConfirmDialog(titleKey, descKey, onConfirm) {
   pendingConfirmAction = onConfirm;
   document.getElementById('confirm-title').textContent = t(titleKey);
   document.getElementById('confirm-desc').textContent = t(descKey);
-  document.getElementById('btn-confirm-cancel').textContent = t('confirmCancel');
+  const cancelBtn = document.getElementById('btn-confirm-cancel');
+  cancelBtn.classList.remove('hidden');
+  cancelBtn.textContent = t('confirmCancel');
   document.getElementById('btn-confirm-ok').textContent = t('confirmOk');
+  confirmModal.querySelector('.confirm-actions').classList.remove('single-btn');
+  confirmModal.classList.remove('hidden');
+}
+
+function openNoticeDialog(titleKey, descKey) {
+  pendingConfirmAction = null;
+  document.getElementById('confirm-title').textContent = t(titleKey);
+  document.getElementById('confirm-desc').textContent = t(descKey);
+  document.getElementById('btn-confirm-cancel').classList.add('hidden');
+  document.getElementById('btn-confirm-ok').textContent = t('modalCloseDone');
+  confirmModal.querySelector('.confirm-actions').classList.add('single-btn');
   confirmModal.classList.remove('hidden');
 }
 
@@ -2858,12 +3151,7 @@ function triggerRematch(lateGame) {
       localSide: 'player',
       isMenuPreview: false,
     });
-    mp.broadcast({
-      type: 'lobby_start',
-      playerCount: engine.state.playerCount,
-      rules: engine.rules,
-      initialState: serializeStateForGuests(engine.state),
-    });
+    sendLobbyStartToGuests();
     return;
   }
   engine.reset(lateGame);
@@ -2879,13 +3167,64 @@ document.getElementById('btn-restart-lategame').addEventListener('click', () => 
   });
 });
 
-// Rules Modal (editable before match & live by Host inside Lobby; read-only for Guest / active MP)
+// Local UI Display Preferences (Build Grid: 6x2 default | 4x3 large cards; Font Size: standard default | large)
+let uiGridLayout = '6x2';
+let uiFontSize = 'standard';
+try {
+  const savedGrid = localStorage.getItem('peaceful_war_ui_grid');
+  if (savedGrid === '6x2' || savedGrid === '4x3') uiGridLayout = savedGrid;
+  const savedFont = localStorage.getItem('peaceful_war_ui_font');
+  if (savedFont === 'standard' || savedFont === 'large') uiFontSize = savedFont;
+} catch {
+  // ignore storage errors in private mode
+}
+
+function applyDisplaySettings() {
+  document.body.classList.toggle('ui-grid-4x3', uiGridLayout === '4x3');
+  document.documentElement.classList.toggle('ui-font-large', uiFontSize === 'large');
+  document.querySelectorAll('[data-ui-grid]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.uiGrid === uiGridLayout);
+  });
+  document.querySelectorAll('[data-ui-font]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.uiFont === uiFontSize);
+  });
+}
+
+document.querySelectorAll('[data-ui-grid]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    soundFX.playClick();
+    uiGridLayout = btn.dataset.uiGrid === '4x3' ? '4x3' : '6x2';
+    try {
+      localStorage.setItem('peaceful_war_ui_grid', uiGridLayout);
+    } catch {
+      // ignore
+    }
+    applyDisplaySettings();
+  });
+});
+
+document.querySelectorAll('[data-ui-font]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    soundFX.playClick();
+    uiFontSize = btn.dataset.uiFont === 'large' ? 'large' : 'standard';
+    try {
+      localStorage.setItem('peaceful_war_ui_font', uiFontSize);
+    } catch {
+      // ignore
+    }
+    applyDisplaySettings();
+  });
+});
+applyDisplaySettings();
+
+// Rules & Display Settings Modal (Display Settings ALWAYS editable; match rules locked for Guest / active MP)
 const rulesModal = document.getElementById('rules-modal');
-['btn-rules', 'menu-btn-rules', 'btn-mp-local-rules', 'btn-lobby-rules'].forEach((id) => {
+['btn-rules', 'menu-btn-rules', 'menu-btn-settings', 'btn-mp-local-rules', 'btn-lobby-rules'].forEach((id) => {
   document.getElementById(id).addEventListener('click', () => {
     soundFX.playClick();
     syncRuleCheckboxes();
     updateRulesModalLockState();
+    applyDisplaySettings();
     rulesModal.classList.remove('hidden');
   });
 });
