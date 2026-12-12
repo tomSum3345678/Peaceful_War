@@ -1133,6 +1133,9 @@ export class GameEngine {
   executeIronCurtain(sideId) {
     const side = this.state[sideId];
     if (
+      !side ||
+      side.eliminated ||
+      side.phase < 3 ||
       side.doctrine !== 'fortress' ||
       side.energy < IRON_CURTAIN_COST ||
       side.ironCurtain ||
@@ -1639,6 +1642,7 @@ export class GameEngine {
 
   advanceFoundation(sideId) {
     const side = this.state[sideId];
+    if (!side || side.eliminated || side.phase >= 3) return false;
 
     if (side.phase === 1) {
       const idx = side.chars.indexOf('unbuilt');
@@ -1721,6 +1725,7 @@ export class GameEngine {
     if (!defenderId) return false;
     const atk = this.state[attackerId];
     const def = this.state[defenderId];
+    if (!atk || !def || atk.eliminated || def.eliminated || atk.phase < 3) return false;
 
     const summary = this.getFirepowerSummary(attackerId);
     if (!summary.canFire) return false;
@@ -1886,6 +1891,7 @@ export class GameEngine {
     if (!defenderId) return false;
     const atk = this.state[attackerId];
     const def = this.state[defenderId];
+    if (!atk || !def || atk.eliminated || def.eliminated || atk.phase < 3) return false;
 
     const stealthCount = this.countBuildings(atk, 'stealth');
     if (stealthCount === 0) return false;
@@ -1986,6 +1992,7 @@ export class GameEngine {
 
   executeShieldRepair(sideId) {
     const side = this.state[sideId];
+    if (!side || side.eliminated || side.phase < 3) return false;
     const genBonus = this.sumBuildingPower(side, 'shieldGen', 2, 4, 6);
     const fortressFlat = side.doctrine === 'fortress' ? 2 : 0;
     const perkShield = sideId === 'player' ? this.getPerkStacks('shieldOverhaul') * 4 : 0;
@@ -2039,6 +2046,7 @@ export class GameEngine {
     if (!defenderId) return false;
     const atk = this.state[attackerId];
     const def = this.state[defenderId];
+    if (!atk || !def || atk.eliminated || def.eliminated || atk.phase < 3) return false;
     const maxCharge = getNukeMaxCharge(atk.doctrine);
 
     if (this.countBuildings(atk, 'nuke') === 0 || atk.nukeCharge < maxCharge) return false;
@@ -2153,6 +2161,7 @@ export class GameEngine {
     if (!defenderId) return false;
     const atk = this.state[attackerId];
     const def = this.state[defenderId];
+    if (!atk || !def || atk.eliminated || def.eliminated || atk.phase < 3) return false;
     const ionMax = getIonMaxCharge(atk.doctrine);
 
     if (this.countBuildings(atk, 'ionCannon') === 0 || atk.ionCharge < ionMax) return false;
@@ -2230,6 +2239,7 @@ export class GameEngine {
   // Grants +5 + 50% passive income energy, +1 charge to Nuke & Orbital Ion, and +1 emergency shield!
   executeSaveEnergy(sideId) {
     const side = this.state[sideId];
+    if (!side || side.eliminated || side.phase < 3) return false;
     const gained = 5 + Math.ceil(this.getPassiveIncome(side) * 0.5);
     side.energy += gained;
 

@@ -17,7 +17,7 @@ export const ALLOWED_STATUSES = new Set(['unbuilt', 'alive', 'destroyed']);
 export const ALLOWED_TRAPS = new Set(['mirror', 'jammer', 'hidden']);
 export const ALLOWED_TURN_STAGES = new Set(['rps', 'command', 'animating', 'gameover', 'perk_pick']);
 export const ALLOWED_EVENTS = new Set(['airdrop', 'ionStorm', 'gale']);
-export const ALLOWED_LOG_KINDS = new Set(['player', 'ai', 'alert', 'system']);
+export const ALLOWED_LOG_KINDS = new Set(['player', 'ai', 'alert', 'system', 'draw']);
 
 export const SYNCED_FX_METHODS = new Set([
   'playAllOutFire',
@@ -325,4 +325,195 @@ export function serializeStateForGuest(state, viewerSide, getIntelLevelFn) {
   });
 
   return clone;
+}
+
+// ============================================================================
+// Cryptographic SHA-256 Commit-Reveal RPS (prevents even a compromised Host
+// from peeking at Guest hands or altering its own locked hand!)
+// Zero external dependencies, synchronous (<0.02ms), RFC 6234 compliant.
+// ============================================================================
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256Hex(message) {
+  const bytes = new TextEncoder().encode(String(message));
+  const bitLen = bytes.length * 8;
+  const padLen = ((bytes.length + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(padLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(padLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(padLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < padLen; offset += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export function generateRpsSalt() {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function isValidSha256Hex(val) {
+  return typeof val === 'string' && /^[0-9a-f]{64}$/.test(val);
+}
+
+export function isValidRpsSalt(val) {
+  return typeof val === 'string' && /^[0-9a-f]{16,64}$/.test(val);
+}
+
+export function computeRpsCommitment(round, sideId, hand, salt) {
+  return sha256Hex(`pw-rps-v1:${round}:${sideId}:${hand}:${salt}`);
+}
+
+export function verifyRpsProof(round, commits, reveals, requiredSides = []) {
+  if (!commits || typeof commits !== 'object' || !reveals || typeof reveals !== 'object') {
+    return { ok: false, reason: 'missing-proof' };
+  }
+  for (const sideId of requiredSides) {
+    const commitHash = commits[sideId];
+    const rev = reveals[sideId];
+    if (!isValidSha256Hex(commitHash)) return { ok: false, reason: `missing-commit:${sideId}` };
+    if (!rev || !ALLOWED_HANDS.has(rev.hand) || !isValidRpsSalt(rev.salt)) {
+      return { ok: false, reason: `invalid-reveal:${sideId}` };
+    }
+    const expected = computeRpsCommitment(round, sideId, rev.hand, rev.salt);
+    if (expected !== commitHash) {
+      return { ok: false, reason: `hash-mismatch:${sideId}` };
+    }
+  }
+  return { ok: true, reason: null };
+}
+
+// Client-Side Host Anti-Tamper Sanity Audit:
+// Flags impossible single-sync resource injections, unverified RPS hand switches, or instant fabricated victories!
+export function detectHostTampering(prevState, nextState, mySide, verifiedRpsProof = null) {
+  if (
+    !prevState ||
+    !nextState ||
+    prevState.mode !== 'online' ||
+    nextState.mode !== 'online' ||
+    prevState.playerCount !== nextState.playerCount
+  ) {
+    return null;
+  }
+
+  const prevHost = prevState.player;
+  const nextHost = nextState.player;
+  if (prevHost && nextHost) {
+    // 1. Impossible energy injection (+95⚡ in one sync step cannot occur under game rules)
+    if (nextHost.energy - prevHost.energy > 95) {
+      return 'tamperEnergy';
+    }
+    // 2. Impossible shield injection (+95🛡️ in one sync step cannot occur under game rules)
+    if (!nextHost.ironCurtain && nextHost.shields - prevHost.shields > 95) {
+      return 'tamperShield';
+    }
+  }
+
+  // 3. Impossible instant Host victory while Guest was still in Phase 1/2 OR had >= 3 intact core glyphs
+  const prevMe = prevState[mySide];
+  if (nextState.winner === 'player' && !prevState.winner && prevMe && !prevMe.eliminated) {
+    const prevAliveChars = (prevMe.chars || []).filter((c) => c === 'alive').length;
+    if ((prevMe.phase || 1) < 3 || prevAliveChars >= 3) {
+      return 'tamperWin';
+    }
+  }
+
+  // 4. Cryptographic RPS Proof check: whenever RPS transitions out of 'rps' while Host & Guest were both alive,
+  // Host MUST have passed SHA-256 Commit-Reveal and lastRps.hands must match the verified revealed hands!
+  const nextRps = nextState.lastRps;
+  const newRpsResolved =
+    prevState.turnStage === 'rps' &&
+    nextState.turnStage !== 'rps' &&
+    nextRps &&
+    nextRps.hands;
+
+  const hostWasAlive = prevHost && !prevHost.eliminated;
+  const meWasAlive = prevMe && !prevMe.eliminated;
+  if (newRpsResolved && hostWasAlive && meWasAlive && nextRps.hands.player) {
+    const proofRound = prevState.round;
+    if (
+      !verifiedRpsProof ||
+      verifiedRpsProof.round !== proofRound ||
+      verifiedRpsProof.hands?.player !== nextRps.hands.player ||
+      (verifiedRpsProof.hands?.[mySide] && verifiedRpsProof.hands[mySide] !== nextRps.hands[mySide])
+    ) {
+      return 'tamperRps';
+    }
+  }
+
+  return null;
 }

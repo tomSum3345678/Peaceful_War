@@ -78,3 +78,10 @@ npm run dev
 ```
 
 Open `http://localhost:5173/` in your browser.
+
+### Optional: Enabling Online Multiplayer (Bring Your Own Supabase)
+
+Single-player, Ring Brawl, Endless Siege, and Local Hotseat work out of the box with zero setup. To enable **2–8P Online Multiplayer** in your own fork/deployment without changing any code:
+
+1. Create a free [Supabase](https://supabase.com/) project (no database tables required — only Realtime Broadcast + Presence is used).
+2. Copy `.env.example` to `.env.local` (or add GitHub Actions secrets) and set `VITE_SUPABASE_URL` and your public `VITE_SUPABASE_ANON_KEY`.

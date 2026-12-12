@@ -30,6 +30,7 @@ import { GameEngine } from './game/GameEngine.js';
 import { MultiplayerManager, normalizeRoomCode } from './net/MultiplayerManager.js';
 import {
   ALLOWED_PLAYER_COUNTS,
+  ALLOWED_HANDS,
   ALLOWED_CMD_ACTIONS,
   SYNCED_FX_METHODS,
   hasOwn,
@@ -39,6 +40,12 @@ import {
   sanitizeIncomingState,
   sanitizeFxArgs,
   serializeStateForGuest as buildSanitizedGuestState,
+  generateRpsSalt,
+  isValidSha256Hex,
+  isValidRpsSalt,
+  computeRpsCommitment,
+  verifyRpsProof,
+  detectHostTampering,
 } from './net/protocol.js';
 import { soundFX } from './audio.js';
 
@@ -139,6 +146,107 @@ const sceneProxy = new Proxy(scene3D, {
 
 let guestSyncQueued = false;
 
+// Cryptographic SHA-256 Commit-Reveal RPS State (prevents even a modified Host from peeking/altering hands!)
+let hostRpsState = { round: 0, commits: {}, reveals: {}, opened: false };
+let guestRpsSecret = null; // { round, sideId, hand, salt, hash }
+let guestCommittedSides = new Set();
+let guestVerifiedCommits = null; // { round, commits }
+let guestVerifiedProof = null; // { round, hands }
+let guestRevealRetryTimer = null;
+
+function resetRpsCryptoState() {
+  hostRpsState = { round: 0, commits: {}, reveals: {}, opened: false };
+  guestRpsSecret = null;
+  guestCommittedSides = new Set();
+  guestVerifiedCommits = null;
+  guestVerifiedProof = null;
+  if (guestRevealRetryTimer) {
+    clearTimeout(guestRevealRetryTimer);
+    guestRevealRetryTimer = null;
+  }
+}
+
+function ensureHostRpsRound() {
+  const r = engine.state.round;
+  if (hostRpsState.round !== r) {
+    hostRpsState = { round: r, commits: {}, reveals: {}, opened: false };
+  }
+}
+
+function getAliveOnlineHumans() {
+  return engine.getAliveSides().filter((id) => !engine.isAiControlled(id));
+}
+
+function checkHostRpsCommitReady() {
+  if (inMenu || engine.state.mode !== 'online' || mp?.role !== 'host') return;
+  if (engine.state.turnStage !== 'rps') return;
+  ensureHostRpsRound();
+
+  const aliveHumans = getAliveOnlineHumans();
+  if (aliveHumans.length === 0) {
+    engine.tryResolveOnlineRps();
+    return;
+  }
+
+  const allCommitted = aliveHumans.every((id) => isValidSha256Hex(hostRpsState.commits[id]));
+  if (!allCommitted) return;
+
+  if (!hostRpsState.opened) {
+    hostRpsState.opened = true;
+    const commitsSnapshot = {};
+    aliveHumans.forEach((id) => {
+      commitsSnapshot[id] = hostRpsState.commits[id];
+    });
+    mp.broadcast({
+      type: 'rps_open',
+      round: hostRpsState.round,
+      commits: commitsSnapshot,
+    });
+  }
+  checkHostRpsRevealReady();
+}
+
+function checkHostRpsRevealReady() {
+  if (inMenu || engine.state.mode !== 'online' || mp?.role !== 'host') return;
+  if (engine.state.turnStage !== 'rps' || !hostRpsState.opened) return;
+  ensureHostRpsRound();
+
+  const aliveHumans = getAliveOnlineHumans();
+  if (aliveHumans.length === 0) {
+    engine.tryResolveOnlineRps();
+    return;
+  }
+
+  const allRevealed = aliveHumans.every((id) => Boolean(hostRpsState.reveals[id]));
+  if (!allRevealed) return;
+
+  const revealsSnapshot = {};
+  aliveHumans.forEach((id) => {
+    revealsSnapshot[id] = {
+      hand: hostRpsState.reveals[id].hand,
+      salt: hostRpsState.reveals[id].salt,
+    };
+  });
+
+  // Broadcast cryptographic proof FIRST (ordered before state_sync microtask!)
+  mp.broadcast({
+    type: 'rps_proof',
+    round: hostRpsState.round,
+    reveals: revealsSnapshot,
+  });
+
+  // Submit all verified human hands into GameEngine to resolve the round cleanly
+  aliveHumans.forEach((id) => {
+    engine.submitRpsHand(revealsSnapshot[id].hand, id);
+  });
+}
+
+function handleHostTamperDetected(tamperKey) {
+  resetRpsCryptoState();
+  returnToMainMenu();
+  openNoticeDialog('mpTamperTitle', tamperKey || 'tamperRps');
+}
+
 function serializeStateForGuest(state, viewerSide) {
   return buildSanitizedGuestState(state, viewerSide, (v, tId) => engine.getIntelLevel(v, tId));
 }
@@ -178,9 +286,31 @@ function applyHostStateSync(incomingState, incomingRules, snapCamera = false) {
   const sanitized = sanitizeIncomingState(incomingState);
   if (!sanitized) return;
   const mySide = mp.localSide || 'player';
-  const prevCount = engine.state?.playerCount || 2;
-  const prevStealth = engine.state?.stealthMode || 'base';
-  const prevTarget = engine.state?.selectedTarget || null;
+  const prevState = engine.state;
+  const prevCount = prevState?.playerCount || 2;
+  const prevStealth = prevState?.stealthMode || 'base';
+  const prevTarget = prevState?.selectedTarget || null;
+
+  // Client-Side Host Anti-Tamper Sanity Audit (skipped only on initial lobby_start / rematch snapshot)
+  if (!snapCamera && prevState?.mode === 'online' && mp?.role === 'guest') {
+    const tamperKey = detectHostTampering(prevState, sanitized, mySide, guestVerifiedProof);
+    if (tamperKey) {
+      handleHostTamperDetected(tamperKey);
+      return;
+    }
+  }
+
+  // Clear per-round Guest crypto cache when a fresh RPS round starts
+  if (sanitized.turnStage === 'rps' && prevState?.round !== sanitized.round) {
+    guestRpsSecret = null;
+    guestCommittedSides = new Set();
+    guestVerifiedCommits = null;
+    guestVerifiedProof = null;
+    if (guestRevealRetryTimer) {
+      clearTimeout(guestRevealRetryTimer);
+      guestRevealRetryTimer = null;
+    }
+  }
 
   const cleanRules = sanitizeIncomingRules(incomingRules);
   if (cleanRules) {
@@ -194,6 +324,11 @@ function applyHostStateSync(incomingState, incomingRules, snapCamera = false) {
     roundIncoming: {},
     stealthMode: prevStealth,
   };
+
+  // Preserve Guest's own locally committed hand indicator during Commit-Reveal RPS
+  if (nextState.turnStage === 'rps' && guestRpsSecret && guestRpsSecret.round === nextState.round) {
+    nextState.pendingHands = { ...(nextState.pendingHands || {}), [mySide]: guestRpsSecret.hand };
+  }
 
   // Preserve Guest's locally selected target if it is still a valid alive enemy
   const aliveEnemies = (nextState.sideIds || []).filter(
@@ -447,18 +582,58 @@ function dispatchAction(action, payload = {}, explicitSide = null) {
       if (
         engine.state.turnStage !== 'rps' ||
         engine.state[mySide]?.eliminated ||
-        engine.state.pendingHands[mySide] ||
-        engine.state.bannedHands?.[mySide] === payload.hand
+        !ALLOWED_HANDS.has(payload.hand) ||
+        engine.state.bannedHands?.[mySide] === payload.hand ||
+        (guestRpsSecret && guestRpsSecret.round === engine.state.round)
       ) {
         return false;
       }
       soundFX.playClick();
+      const round = engine.state.round;
+      const salt = generateRpsSalt();
+      const hash = computeRpsCommitment(round, mySide, payload.hand, salt);
+      guestRpsSecret = { round, sideId: mySide, hand: payload.hand, salt, hash };
+      guestCommittedSides.add(mySide);
       engine.state.pendingHands[mySide] = payload.hand;
       renderHUD(engine.state, engine.rules);
+      // Commit ONLY the SHA-256 hash — plaintext hand stays secret until Host commits too!
+      mp.sendToHost({ type: 'rps_commit', round, hash });
+      return true;
     }
     mp.sendToHost({ type: 'cmd', action, payload });
     return true;
   }
+
+  // Host online RPS also uses SHA-256 Commit-Reveal (locks Host's own hash BEFORE Guests reveal!)
+  if (isOnline && mp.role === 'host' && action === 'rps_pick') {
+    const mySide = engine.state.localSide;
+    if (
+      engine.state.turnStage !== 'rps' ||
+      engine.state[mySide]?.eliminated ||
+      !ALLOWED_HANDS.has(payload.hand) ||
+      engine.state.bannedHands?.[mySide] === payload.hand
+    ) {
+      return false;
+    }
+    ensureHostRpsRound();
+    if (hostRpsState.commits[mySide]) return false;
+
+    soundFX.playClick();
+    const round = engine.state.round;
+    const salt = generateRpsSalt();
+    const hash = computeRpsCommitment(round, mySide, payload.hand, salt);
+    hostRpsState.commits[mySide] = hash;
+    hostRpsState.reveals[mySide] = { hand: payload.hand, salt };
+    mp.broadcast({
+      type: 'rps_status',
+      round,
+      committed: Object.keys(hostRpsState.commits),
+    });
+    renderHUD(engine.state, engine.rules);
+    checkHostRpsCommitReady();
+    return true;
+  }
+
   const side =
     explicitSide ||
     (action === 'rps_pick' && isOnline ? engine.state.localSide : currentActorSide());
@@ -503,6 +678,12 @@ mp = new MultiplayerManager({
     }
     if (!inMenu && engine.state.mode === 'online') {
       engine.takeoverSideByAi(sideId);
+      delete hostRpsState.commits[sideId];
+      delete hostRpsState.reveals[sideId];
+      if (engine.state.turnStage === 'rps') {
+        checkHostRpsCommitReady();
+        checkHostRpsRevealReady();
+      }
     }
   },
   onHostReceive: (senderSide, msg) => {
@@ -517,17 +698,42 @@ mp = new MultiplayerManager({
       renderRoomLobby();
       return;
     }
+    // Commit-Reveal Step 1: Guest commits SHA-256 hash
+    if (msg.type === 'rps_commit' && !inMenu && engine.state.mode === 'online') {
+      if (engine.state.turnStage !== 'rps' || engine.state[senderSide]?.eliminated) return;
+      ensureHostRpsRound();
+      if (msg.round !== hostRpsState.round || !isValidSha256Hex(msg.hash)) return;
+      if (hostRpsState.commits[senderSide]) return;
+      hostRpsState.commits[senderSide] = msg.hash;
+      mp.broadcast({
+        type: 'rps_status',
+        round: hostRpsState.round,
+        committed: Object.keys(hostRpsState.commits),
+      });
+      renderHUD(engine.state, engine.rules);
+      checkHostRpsCommitReady();
+      return;
+    }
+    // Commit-Reveal Step 2: Guest reveals plaintext hand + salt (verified against committed SHA-256!)
+    if (msg.type === 'rps_reveal' && !inMenu && engine.state.mode === 'online') {
+      if (engine.state.turnStage !== 'rps' || engine.state[senderSide]?.eliminated) return;
+      ensureHostRpsRound();
+      if (!hostRpsState.opened || msg.round !== hostRpsState.round) return;
+      if (hostRpsState.reveals[senderSide]) return;
+      if (!ALLOWED_HANDS.has(msg.hand) || !isValidRpsSalt(msg.salt)) return;
+      if (engine.state.bannedHands?.[senderSide] === msg.hand) return;
+      const expected = computeRpsCommitment(msg.round, senderSide, msg.hand, msg.salt);
+      if (expected !== hostRpsState.commits[senderSide]) return; // Reject tampered reveal!
+      hostRpsState.reveals[senderSide] = { hand: msg.hand, salt: msg.salt };
+      checkHostRpsRevealReady();
+      return;
+    }
     if (msg.type === 'cmd' && !inMenu && engine.state.mode === 'online') {
       if (!ALLOWED_CMD_ACTIONS.has(msg.action)) return;
+      if (msg.action === 'rps_pick') return; // Online RPS strictly uses cryptographic rps_commit/rps_reveal!
       const cleanPayload = sanitizeGuestCmdPayload(msg.action, msg.payload);
       if (!cleanPayload) return;
 
-      if (msg.action === 'rps_pick') {
-        if (engine.state.turnStage === 'rps' && !engine.state[senderSide]?.eliminated) {
-          executeEngineCommand(senderSide, 'rps_pick', cleanPayload);
-        }
-        return;
-      }
       if (msg.action === 'respond_truce') {
         if (!engine.state[senderSide]?.eliminated && !engine.state.winner) {
           executeEngineCommand(senderSide, 'respond_truce', cleanPayload);
@@ -573,6 +779,7 @@ mp = new MultiplayerManager({
     }
     if (msg.type === 'lobby_start') {
       if (!msg.initialState || typeof msg.initialState !== 'object') return;
+      resetRpsCryptoState();
       lobbyState.open = false;
       document.querySelector('.menu-card').classList.remove('lobby-wide');
       inMenu = false;
@@ -585,6 +792,84 @@ mp = new MultiplayerManager({
       }
       renderStaticText();
       applyHostStateSync(msg.initialState, msg.rules, true);
+      return;
+    }
+    if (msg.type === 'rps_status' && !inMenu && msg.round === engine.state.round) {
+      if (Array.isArray(msg.committed)) {
+        guestCommittedSides = new Set(msg.committed.filter((id) => hasOwn(FACTION_META, id)));
+        renderHUD(engine.state, engine.rules);
+      }
+      return;
+    }
+    if (msg.type === 'rps_open' && !inMenu) {
+      if (msg.round !== engine.state.round || !msg.commits || typeof msg.commits !== 'object') return;
+      const mySide = engine.state.localSide;
+      const hostAlive = engine.state.player && !engine.state.player.eliminated;
+      // Verify Host committed a valid SHA-256 hash before we EVER reveal our hand!
+      if (hostAlive && !isValidSha256Hex(msg.commits.player)) {
+        handleHostTamperDetected('tamperRps');
+        return;
+      }
+      if (!engine.state[mySide]?.eliminated) {
+        if (!guestRpsSecret || guestRpsSecret.round !== msg.round || msg.commits[mySide] !== guestRpsSecret.hash) {
+          handleHostTamperDetected('tamperRps');
+          return;
+        }
+      }
+      guestVerifiedCommits = { round: msg.round, commits: { ...msg.commits } };
+      if (guestRpsSecret && guestRpsSecret.round === msg.round) {
+        const sendReveal = () => {
+          if (
+            !inMenu &&
+            mp?.role === 'guest' &&
+            engine.state.turnStage === 'rps' &&
+            guestRpsSecret &&
+            guestRpsSecret.round === engine.state.round
+          ) {
+            mp.sendToHost({
+              type: 'rps_reveal',
+              round: guestRpsSecret.round,
+              hand: guestRpsSecret.hand,
+              salt: guestRpsSecret.salt,
+            });
+          }
+        };
+        sendReveal();
+        clearTimeout(guestRevealRetryTimer);
+        guestRevealRetryTimer = setTimeout(sendReveal, 1800);
+      }
+      return;
+    }
+    if (msg.type === 'rps_proof' && !inMenu) {
+      if (
+        !guestVerifiedCommits ||
+        guestVerifiedCommits.round !== msg.round ||
+        !msg.reveals ||
+        typeof msg.reveals !== 'object'
+      ) {
+        handleHostTamperDetected('tamperRps');
+        return;
+      }
+      const mySide = engine.state.localSide;
+      // Require Host (if alive) + self (if alive) + every side included in reveals (never false-positives if a 3rd Guest disconnects mid-reveal!)
+      const reqSet = new Set();
+      if (engine.state.player && !engine.state.player.eliminated) reqSet.add('player');
+      if (engine.state[mySide] && !engine.state[mySide].eliminated) reqSet.add(mySide);
+      Object.keys(msg.reveals).forEach((id) => {
+        if (hasOwn(guestVerifiedCommits.commits, id)) reqSet.add(id);
+      });
+      const check = verifyRpsProof(msg.round, guestVerifiedCommits.commits, msg.reveals, [...reqSet]);
+      if (!check.ok) {
+        handleHostTamperDetected('tamperRps');
+        return;
+      }
+      const hands = {};
+      Object.entries(msg.reveals).forEach(([k, v]) => {
+        if (v && ALLOWED_HANDS.has(v.hand)) hands[k] = v.hand;
+      });
+      guestVerifiedProof = { round: msg.round, hands };
+      clearTimeout(guestRevealRetryTimer);
+      guestRevealRetryTimer = null;
       return;
     }
     if (msg.type === 'state_sync' && !inMenu) {
@@ -636,6 +921,7 @@ function enterGame({
   aiDoctrine = null,
 }) {
   inMenu = false;
+  resetRpsCryptoState();
   document.getElementById('menu-overlay').classList.add('hidden');
   document.getElementById('top-hud').classList.remove('hidden');
   document.getElementById('command-dock').classList.remove('hidden');
@@ -664,6 +950,7 @@ function enterGame({
 }
 
 function returnToMainMenu() {
+  resetRpsCryptoState();
   mp.disconnect();
   lobbyState.open = false;
   document.querySelector('.menu-card').classList.remove('lobby-wide');
@@ -1553,11 +1840,18 @@ function renderHUD(state, rules) {
         rpsHint.textContent = t('rpsHintSpectate');
         rpsBtns.forEach((b) => (b.disabled = true));
       } else {
-        const myPick = state.pendingHands[state.localSide];
+        const isHostOnline = mp?.role === 'host';
+        const myPick = isHostOnline
+          ? Boolean(hostRpsState.round === state.round && hostRpsState.commits[state.localSide])
+          : Boolean(state.pendingHands[state.localSide] || guestCommittedSides.has(state.localSide));
         const otherHumans = (state.humanSides || []).filter(
           (id) => id !== state.localSide && !state[id]?.eliminated
         );
-        const oppPick = otherHumans.some((id) => Boolean(state.pendingHands[id]));
+        const oppPick = otherHumans.some((id) =>
+          isHostOnline
+            ? Boolean(hostRpsState.round === state.round && hostRpsState.commits[id])
+            : Boolean(state.pendingHands[id] || guestCommittedSides.has(id))
+        );
         if (myPick) {
           rpsHint.textContent = t('rpsHintOnlineWait');
           rpsBtns.forEach((b) => (b.disabled = true));
@@ -2915,6 +3209,7 @@ function triggerRematch(lateGame) {
   soundFX.playClick();
   if (engine.state.mode === 'online') {
     if (mp.role !== 'host') return;
+    resetRpsCryptoState();
     const sideDoctrines = {};
     engine.state.sideIds.forEach((id) => {
       sideDoctrines[id] = engine.state[id]?.doctrine || 'fortress';
